@@ -8,6 +8,16 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   STORAGE_DIR: z.string().default('./storage'),
   GEMINI_API_KEY: z.string().optional(),
+  YT_DLP_PATH: z.string().default('yt-dlp'),
+  FFMPEG_PATH: z.string().default('ffmpeg'),
+  FFPROBE_PATH: z.string().default('ffprobe'),
+  DOWNLOAD_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
+  ENABLE_JOB_RUNNER: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
+  JOB_POLL_INTERVAL_MS: z.coerce.number().int().min(250).default(2_000),
+  JOB_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
 });
 
 export const env = envSchema.parse(process.env);

@@ -70,6 +70,10 @@ export type VideoTask = {
   postUrl: string;
   normalizedUrl: string;
   status: TaskStatus;
+  videoPath: string | null;
+  framePaths: string[];
+  selectedFramePath: string | null;
+  downloadError: string | null;
   tagline: string | null;
   caption: string | null;
   pin: string | null;
@@ -223,13 +227,119 @@ export function enqueueSheetLinks(
 export function updateTask(
   taskId: string,
   payload: Partial<
-    Pick<VideoTask, 'status' | 'tagline' | 'caption' | 'pin' | 'notes' | 'isTitleConfirmed'>
+    Pick<
+      VideoTask,
+      'status' | 'tagline' | 'caption' | 'pin' | 'notes' | 'selectedFramePath' | 'isTitleConfirmed'
+    >
   >,
 ): Promise<{ task: VideoTask }> {
   return apiRequest<{ task: VideoTask }>(`/api/tasks/${taskId}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
+}
+
+export function getMediaVideoUrl(filename: string): string {
+  return `${API_BASE_URL}/api/media/videos/${encodeURIComponent(filename)}`;
+}
+
+export function getMediaFrameUrl(filename: string): string {
+  return `${API_BASE_URL}/api/media/frames/${encodeURIComponent(filename)}`;
+}
+
+export function retryTaskDownload(taskId: string): Promise<{ task: VideoTask }> {
+  return apiRequest<{ task: VideoTask }>(`/api/tasks/${taskId}/download`, {
+    method: 'POST',
+  });
+}
+
+function parseFilenameFromContentDisposition(header: string | null): string | null {
+  if (!header) return null;
+  const utf8Match = header.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].replace(/["']/g, ''));
+    } catch {
+      return utf8Match[1].replace(/["']/g, '');
+    }
+  }
+  const plainMatch = header.match(/filename="?([^";]+)"?/i);
+  return plainMatch?.[1] ?? null;
+}
+
+export async function downloadTaskVideoToDevice(
+  task: Pick<VideoTask, 'id' | 'slotIndex'>,
+): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/tasks/${task.id}/download-file`, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+
+  if (!res.ok) {
+    let message = `Download failed (${res.status})`;
+    try {
+      const errBody = (await res.json()) as { error?: string };
+      if (errBody.error) message = errBody.error;
+    } catch {
+      // Ignore JSON parse failure
+    }
+    throw new Error(message);
+  }
+
+  const blob = await res.blob();
+  const filename =
+    parseFilenameFromContentDisposition(res.headers.get('content-disposition')) ??
+    `slot-${task.slotIndex}.mp4`;
+
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
+export function captureTaskFrame(
+  taskId: string,
+  timestampSeconds: number,
+): Promise<{ task: VideoTask; capturedFramePath: string; durationSeconds: number | null }> {
+  return apiRequest(`/api/tasks/${taskId}/capture-frame`, {
+    method: 'POST',
+    body: JSON.stringify({ timestampSeconds }),
+  });
+}
+
+export async function uploadTaskVideo(
+  taskId: string,
+  file: File,
+): Promise<{ task: VideoTask }> {
+  const extMatch = file.name.match(/\.([a-zA-Z0-9]+)$/);
+  const ext = extMatch ? extMatch[1].toLowerCase() : 'mp4';
+  const res = await fetch(
+    `${API_BASE_URL}/api/tasks/${taskId}/upload-video?ext=${encodeURIComponent(ext)}`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'video/mp4',
+      },
+      body: file,
+    },
+  );
+
+  if (!res.ok) {
+    let message = `Upload failed (${res.status})`;
+    try {
+      const errBody = (await res.json()) as { error?: string };
+      if (errBody.error) message = errBody.error;
+    } catch {
+      // Ignore JSON parse failure
+    }
+    throw new Error(message);
+  }
+
+  return (await res.json()) as { task: VideoTask };
 }
 
 export function deleteTaskAndShift(taskId: string): Promise<{

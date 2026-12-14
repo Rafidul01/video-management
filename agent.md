@@ -316,11 +316,11 @@ model PipelineJob {
 3. [x] Build `BulkPasteModal` (single/bulk URL paste + preview allocation + validation).
 
 ### Phase 4 — Video Downloader & Frame Extractor
-1. Build `downloader.service.ts`:
+1. [x] Build `downloader.service.ts`:
    - Primary: `yt-dlp` (reliable CLI execution with timeout & safe file naming).
    - Optional adapter/UI helper for `tikdownloader.io` or manual MP4 upload if a link is geo/bot-blocked.
-2. Build `frame.service.ts` with `ffmpeg` to extract 3 keyframes on download completion + custom timestamp frame capture endpoint.
-3. Build PostgreSQL-backed background job runner (`PipelineJob` polling with `FOR UPDATE SKIP LOCKED`) so bulk pastes process asynchronously without blocking Express HTTP threads.
+2. [x] Build `frame.service.ts` with `ffmpeg` to extract 3 keyframes on download completion + custom timestamp frame capture endpoint.
+3. [x] Build PostgreSQL-backed background job runner (`PipelineJob` polling with `FOR UPDATE SKIP LOCKED`) so bulk pastes process asynchronously without blocking Express HTTP threads.
 
 ### Phase 5 — AI Identification, Confirmation & Copy Generation
 1. Build `ai.service.ts` (configurable provider, e.g., Gemini API):

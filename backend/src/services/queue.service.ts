@@ -7,6 +7,7 @@ import {
   getSlotCoordinate,
   toUtcDateOnly,
 } from './queue.math.js';
+import { cleanupTaskMediaFiles } from './storage.service.js';
 import { parseBulkUrls } from './url.service.js';
 
 type TxClient = Prisma.TransactionClient;
@@ -337,7 +338,7 @@ export async function enqueueLinks(params: {
 }
 
 export async function deleteAndShiftTask(taskId: string) {
-  return prisma.$transaction(async (tx: TxClient) => {
+  const { mediaToClean, ...result } = await prisma.$transaction(async (tx: TxClient) => {
     const task = await tx.videoTask.findUnique({
       where: { id: taskId },
       include: {
@@ -374,12 +375,19 @@ export async function deleteAndShiftTask(taskId: string) {
       removedUrl: task.postUrl,
       removedFromSlot: task.slotIndex,
       removedFromDate: task.batch.batchDate,
+      mediaToClean: {
+        videoPath: task.videoPath,
+        framePaths: task.framePaths,
+      },
     };
   });
+
+  await cleanupTaskMediaFiles(mediaToClean);
+  return result;
 }
 
 export async function deleteDayBatch(sheetCode: SheetCode, batchId: string) {
-  return prisma.$transaction(async (tx: TxClient) => {
+  const { mediaList, ...result } = await prisma.$transaction(async (tx: TxClient) => {
     const lockedSheet = await lockSheetByCode(tx, sheetCode);
 
     const batch = await tx.dailyBatch.findFirst({
@@ -388,7 +396,12 @@ export async function deleteDayBatch(sheetCode: SheetCode, batchId: string) {
         sheetId: lockedSheet.id,
       },
       include: {
-        _count: { select: { tasks: true } },
+        tasks: {
+          select: {
+            videoPath: true,
+            framePaths: true,
+          },
+        },
       },
     });
 
@@ -426,9 +439,13 @@ export async function deleteDayBatch(sheetCode: SheetCode, batchId: string) {
       deletedBatchId: batch.id,
       sheetCode: lockedSheet.code,
       batchDate: batch.batchDate,
-      deletedTasksCount: batch._count.tasks,
+      deletedTasksCount: batch.tasks.length,
+      mediaList: batch.tasks,
     };
   });
+
+  await Promise.all(mediaList.map((media) => cleanupTaskMediaFiles(media)));
+  return result;
 }
 
 export async function getSheetBatchesWithSlots(sheetCode: SheetCode, limitDays = 14) {

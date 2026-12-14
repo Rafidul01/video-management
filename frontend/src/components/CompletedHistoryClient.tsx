@@ -4,12 +4,14 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import {
+  downloadTaskVideoToDevice,
   fetchCompletedHistory,
   TASK_STATUS_META,
   unlockBatch,
   type CompletedHistoryResponse,
   type HistoryBatch,
   type SheetCode,
+  type VideoTask,
 } from '../lib/api';
 import { AppShell } from './AppShell';
 
@@ -50,6 +52,8 @@ export function CompletedHistoryClient({
   const [online, setOnline] = useState(initialOnline);
   const [searchQuery, setSearchQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   async function loadHistory(nextFilter: SheetCode | 'ALL') {
@@ -84,6 +88,21 @@ export function CompletedHistoryClient({
       await loadHistory(sheetFilter);
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleDownloadToDevice(task: VideoTask) {
+    setDownloadError(null);
+    setDownloadingId(task.id);
+    try {
+      await downloadTaskVideoToDevice(task);
+      await loadHistory(sheetFilter);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : 'Failed to download video to device',
+      );
+    } finally {
+      setDownloadingId(null);
     }
   }
 
@@ -155,6 +174,19 @@ export function CompletedHistoryClient({
           />
         </div>
 
+        {downloadError && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+            <span>Download failed: {downloadError}</span>
+            <button
+              type="button"
+              onClick={() => setDownloadError(null)}
+              className="shrink-0 text-rose-300 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {!data ? (
           <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-6 text-xs text-amber-200">
             Unable to load completed history. Ensure PostgreSQL is running and the Express backend is listening on port 4000.
@@ -219,6 +251,7 @@ export function CompletedHistoryClient({
                         <th className="px-3 py-2.5">Caption</th>
                         <th className="w-48 px-3 py-2.5">pin</th>
                         <th className="w-40 px-3 py-2.5">Status</th>
+                        <th className="w-28 px-3 py-2.5 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/70">
@@ -272,6 +305,16 @@ export function CompletedHistoryClient({
                               >
                                 {TASK_STATUS_META[task.status].label}
                               </span>
+                            </td>
+                            <td className="px-3 py-2.5 text-right">
+                              <button
+                                type="button"
+                                disabled={downloadingId === task.id}
+                                onClick={() => handleDownloadToDevice(task)}
+                                className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
+                              >
+                                {downloadingId === task.id ? 'Downloading...' : 'Download'}
+                              </button>
                             </td>
                           </tr>
                         );

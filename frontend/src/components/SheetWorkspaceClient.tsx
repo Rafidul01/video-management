@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   fetchSheetBatches,
   rebalanceSheet,
@@ -32,7 +32,7 @@ export function SheetWorkspaceClient({
   const [busy, setBusy] = useState(false);
   const [closedNotice, setClosedNotice] = useState<string | null>(null);
 
-  async function refresh() {
+  const refresh = useCallback(async () => {
     setBusy(true);
     try {
       const next = await fetchSheetBatches(sheetCode);
@@ -43,7 +43,22 @@ export function SheetWorkspaceClient({
     } finally {
       setBusy(false);
     }
-  }
+  }, [sheetCode]);
+
+  const hasActiveJobs =
+    data?.batches.some((batch) =>
+      batch.slots.some(
+        (task) => task !== null && (task.status === 'PENDING' || task.status === 'DOWNLOADING'),
+      ),
+    ) ?? false;
+
+  useEffect(() => {
+    if (!hasActiveJobs) return;
+    const timer = setInterval(() => {
+      void refresh();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [hasActiveJobs, refresh]);
 
   async function handleRebalance() {
     setBusy(true);
@@ -78,6 +93,14 @@ export function SheetWorkspaceClient({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={refresh}
+              disabled={busy}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+            >
+              {busy ? 'Refreshing...' : hasActiveJobs ? 'Syncing Pipeline...' : 'Refresh'}
+            </button>
             <Link
               href={`/history?sheet=${sheetCode}`}
               className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"

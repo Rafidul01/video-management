@@ -5,6 +5,9 @@ import {
   closeBatch,
   deleteDayBatch,
   deleteTaskAndShift,
+  downloadTaskVideoToDevice,
+  getMediaFrameUrl,
+  retryTaskDownload,
   unlockBatch,
   updateTask,
   type DailyBatchWithSlots,
@@ -13,6 +16,7 @@ import {
   type VideoTask,
 } from '../lib/api';
 import { ConfirmModal } from './ConfirmModal';
+import { MediaPreviewModal } from './MediaPreviewModal';
 import { StatusBadgeDropdown } from './StatusBadgeDropdown';
 
 function formatBatchDate(iso: string) {
@@ -40,7 +44,10 @@ export function BatchTable({
   onDayClosed?: (batchDate: string) => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadFeedbackError, setDownloadFeedbackError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [previewTask, setPreviewTask] = useState<VideoTask | null>(null);
   const [pendingDelete, setPendingDelete] = useState<
     | { kind: 'task'; task: VideoTask }
     | { kind: 'day'; batch: DailyBatchWithSlots }
@@ -73,6 +80,31 @@ export function BatchTable({
       onMutated();
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleRetryDownload(taskId: string) {
+    setBusyId(taskId);
+    try {
+      await retryTaskDownload(taskId);
+      onMutated();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleDownloadToDevice(task: VideoTask) {
+    setDownloadFeedbackError(null);
+    setDownloadingId(task.id);
+    try {
+      await downloadTaskVideoToDevice(task);
+      onMutated();
+    } catch (err) {
+      setDownloadFeedbackError(
+        err instanceof Error ? err.message : 'Failed to download video to device',
+      );
+    } finally {
+      setDownloadingId(null);
     }
   }
 
@@ -144,6 +176,18 @@ export function BatchTable({
 
   return (
     <div className="space-y-6">
+      {downloadFeedbackError && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+          <span>Download failed: {downloadFeedbackError}</span>
+          <button
+            type="button"
+            onClick={() => setDownloadFeedbackError(null)}
+            className="shrink-0 text-rose-300 hover:text-white"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {batches.map((batch, batchIdx) => {
         const visibleSlots = batch.slots.map((task, idx) => ({
           slotNumber: idx + 1,
@@ -235,7 +279,7 @@ export function BatchTable({
                     <th className="px-3 py-2.5">Caption</th>
                     <th className="w-48 px-3 py-2.5">pin</th>
                     <th className="w-44 px-3 py-2.5">Status</th>
-                    <th className="w-24 px-3 py-2.5 text-right">Actions</th>
+                    <th className="w-52 px-3 py-2.5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70">
@@ -271,6 +315,21 @@ export function BatchTable({
 
                         <td className="max-w-64 px-3 py-2.5">
                           <div className="flex items-center gap-2">
+                            {task.selectedFramePath && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewTask(task)}
+                                title="Preview video & frames"
+                                className="shrink-0 overflow-hidden rounded border border-slate-700 hover:border-indigo-400"
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={getMediaFrameUrl(task.selectedFramePath)}
+                                  alt="Frame preview"
+                                  className="h-7 w-7 object-cover"
+                                />
+                              </button>
+                            )}
                             <a
                               href={task.postUrl}
                               target="_blank"
@@ -289,6 +348,21 @@ export function BatchTable({
                               Copy
                             </button>
                           </div>
+                          {task.downloadError && (
+                            <div className="mt-1 flex items-center gap-2 text-[10px] text-rose-300">
+                              <span className="truncate" title={task.downloadError}>
+                                {task.downloadError}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={busyId === task.id}
+                                onClick={() => handleRetryDownload(task.id)}
+                                className="shrink-0 rounded bg-rose-500/20 px-1.5 py-0.5 font-medium text-rose-200 hover:bg-rose-500/30"
+                              >
+                                Retry
+                              </button>
+                            </div>
+                          )}
                         </td>
 
                         {(['tagline', 'caption', 'pin'] as const).map((field) => {
@@ -358,16 +432,34 @@ export function BatchTable({
                         </td>
 
                         <td className="px-3 py-2.5 text-right">
-                          {!batch.isClosed && (
+                          <div className="flex items-center justify-end gap-1.5">
                             <button
                               type="button"
-                              disabled={busyId === task.id}
-                              onClick={() => requestDeleteTask(task)}
-                              className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                              disabled={downloadingId === task.id}
+                              onClick={() => handleDownloadToDevice(task)}
+                              title="Download MP4 to your device"
+                              className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
                             >
-                              Delete
+                              {downloadingId === task.id ? 'Downloading...' : 'Download'}
                             </button>
-                          )}
+                            <button
+                              type="button"
+                              onClick={() => setPreviewTask(task)}
+                              className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
+                            >
+                              {task.videoPath ? 'Media' : 'Upload'}
+                            </button>
+                            {!batch.isClosed && (
+                              <button
+                                type="button"
+                                disabled={busyId === task.id}
+                                onClick={() => requestDeleteTask(task)}
+                                className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -412,6 +504,15 @@ export function BatchTable({
         onCancel={() => {
           setPendingDelete(null);
           setDeleteError(null);
+        }}
+      />
+
+      <MediaPreviewModal
+        task={previewTask}
+        onClose={() => setPreviewTask(null)}
+        onUpdated={(updated) => {
+          setPreviewTask(updated);
+          onMutated();
         }}
       />
     </div>
