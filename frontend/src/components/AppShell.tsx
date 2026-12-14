@@ -26,7 +26,7 @@ export function AppShell({
         <div className="flex items-center justify-between px-5 py-5 lg:block">
           <div>
             <Link href="/" className="text-lg font-semibold tracking-tight text-white">
-              Video Manage
+              ClipsManager
             </Link>
             <p className="mt-0.5 text-xs text-slate-400">
               Daily Quota: 50 videos / day

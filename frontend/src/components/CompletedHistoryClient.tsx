@@ -2,8 +2,9 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
+  downloadTasksSequentially,
   downloadTaskVideoToDevice,
   fetchCompletedHistory,
   TASK_STATUS_META,
@@ -54,6 +55,12 @@ export function CompletedHistoryClient({
   const [searchQuery, setSearchQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadAllState, setDownloadAllState] = useState<{
+    batchId: string;
+    current: number;
+    total: number;
+  } | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -104,6 +111,45 @@ export function CompletedHistoryClient({
       );
     } finally {
       setDownloadingId(null);
+    }
+  }
+
+  async function handleDownloadAll(batch: HistoryBatch) {
+    if (batch.tasks.length === 0) return;
+
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    setDownloadError(null);
+
+    const errors: string[] = [];
+    await downloadTasksSequentially({
+      tasks: batch.tasks,
+      signal: controller.signal,
+      onTaskStart: (task, idx, total) => {
+        setDownloadingId(task.id);
+        setDownloadAllState({
+          batchId: batch.id,
+          current: idx + 1,
+          total,
+        });
+      },
+      onTaskSuccess: async () => {
+        await loadHistory(sheetFilter);
+      },
+      onTaskError: (task, message) => {
+        errors.push(`Slot #${task.slotIndex}: ${message}`);
+      },
+    });
+
+    if (downloadAbortRef.current === controller) {
+      downloadAbortRef.current = null;
+    }
+    setDownloadingId(null);
+    setDownloadAllState(null);
+
+    if (errors.length > 0) {
+      setDownloadError(`Some downloads failed (${errors.join('; ')})`);
     }
   }
 
@@ -225,6 +271,26 @@ export function CompletedHistoryClient({
                   </div>
 
                   <div className="flex items-center gap-2">
+                    {batch.tasks.length > 0 &&
+                      (downloadAllState?.batchId === batch.id ? (
+                        <button
+                          type="button"
+                          onClick={() => downloadAbortRef.current?.abort()}
+                          className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/25"
+                        >
+                          Stop Download ({downloadAllState.current}/{downloadAllState.total})
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={downloadAllState !== null || downloadingId !== null}
+                          onClick={() => handleDownloadAll(batch)}
+                          title="Download all videos in this day one by one (1, then 2, ...)"
+                          className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-50"
+                        >
+                          Download All
+                        </button>
+                      ))}
                     <Link
                       href={`/sheets/${batch.sheet.code}`}
                       className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-white"

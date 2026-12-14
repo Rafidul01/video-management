@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: clipsmanager-backend
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CORS_ORIGIN
+        value: https://clipsmanager.vercel.app,https://clipsmanager-rafiduls-projects.vercel.app
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

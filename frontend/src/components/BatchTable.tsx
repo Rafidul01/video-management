@@ -1,12 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   analyzeDayBatch,
   analyzeTask,
   closeBatch,
   deleteDayBatch,
   deleteTaskAndShift,
+  downloadTasksSequentially,
   downloadTaskVideoToDevice,
   getMediaFrameUrl,
   retryTaskDownload,
@@ -52,6 +53,12 @@ export function BatchTable({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadAllState, setDownloadAllState] = useState<{
+    batchId: string;
+    current: number;
+    total: number;
+  } | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [previewTask, setPreviewTask] = useState<VideoTask | null>(null);
@@ -114,6 +121,50 @@ export function BatchTable({
     } finally {
       setDownloadingId(null);
     }
+  }
+
+  async function handleDownloadAll(batch: DailyBatchWithSlots) {
+    const tasksToDownload = batch.slots.filter((t): t is VideoTask => t !== null);
+    if (tasksToDownload.length === 0) return;
+
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    setActionError(null);
+
+    const errors: string[] = [];
+    await downloadTasksSequentially({
+      tasks: tasksToDownload,
+      signal: controller.signal,
+      onTaskStart: (task, idx, total) => {
+        setDownloadingId(task.id);
+        setDownloadAllState({
+          batchId: batch.id,
+          current: idx + 1,
+          total,
+        });
+      },
+      onTaskSuccess: () => {
+        onMutated();
+      },
+      onTaskError: (task, message) => {
+        errors.push(`Slot #${task.slotIndex}: ${message}`);
+      },
+    });
+
+    if (downloadAbortRef.current === controller) {
+      downloadAbortRef.current = null;
+    }
+    setDownloadingId(null);
+    setDownloadAllState(null);
+
+    if (errors.length > 0) {
+      setActionError(`Some downloads failed (${errors.join('; ')})`);
+    }
+  }
+
+  function handleStopDownloadAll() {
+    downloadAbortRef.current?.abort();
   }
 
   async function handleAnalyzeTask(task: VideoTask) {
@@ -286,6 +337,26 @@ export function BatchTable({
                 </button>
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
+                  {batch.filledCount > 0 &&
+                    (downloadAllState?.batchId === batch.id ? (
+                      <button
+                        type="button"
+                        onClick={handleStopDownloadAll}
+                        className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/25"
+                      >
+                        Stop Download ({downloadAllState.current}/{downloadAllState.total})
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={downloadAllState !== null || downloadingId !== null}
+                        onClick={() => handleDownloadAll(batch)}
+                        title="Download all videos in this day one by one (1, then 2, ...)"
+                        className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-50"
+                      >
+                        Download All
+                      </button>
+                    ))}
                   {batch.filledCount > 0 && (() => {
                     const batchHasQueuedAi = batch.slots.some(
                       (slotTask) => slotTask !== null && analyzingTaskIds.includes(slotTask.id),

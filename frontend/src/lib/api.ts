@@ -296,10 +296,12 @@ function parseFilenameFromContentDisposition(header: string | null): string | nu
 
 export async function downloadTaskVideoToDevice(
   task: Pick<VideoTask, 'id' | 'slotIndex'>,
+  signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch(`${API_BASE_URL}/api/tasks/${task.id}/download-file`, {
     method: 'GET',
     cache: 'no-store',
+    signal,
   });
 
   if (!res.ok) {
@@ -326,6 +328,59 @@ export async function downloadTaskVideoToDevice(
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
+export async function downloadTasksSequentially(params: {
+  tasks: Array<Pick<VideoTask, 'id' | 'slotIndex'>>;
+  signal?: AbortSignal;
+  onTaskStart?: (
+    task: Pick<VideoTask, 'id' | 'slotIndex'>,
+    index: number,
+    total: number,
+  ) => void;
+  onTaskSuccess?: (
+    task: Pick<VideoTask, 'id' | 'slotIndex'>,
+    index: number,
+    total: number,
+  ) => void | Promise<void>;
+  onTaskError?: (task: Pick<VideoTask, 'id' | 'slotIndex'>, error: string) => void;
+}): Promise<{ completed: number; failed: number; cancelled: boolean }> {
+  const ordered = [...params.tasks].sort((a, b) => a.slotIndex - b.slotIndex);
+  let completed = 0;
+  let failed = 0;
+
+  for (let i = 0; i < ordered.length; i++) {
+    if (params.signal?.aborted) {
+      return { completed, failed, cancelled: true };
+    }
+
+    const task = ordered[i];
+    params.onTaskStart?.(task, i, ordered.length);
+
+    try {
+      await downloadTaskVideoToDevice(task, params.signal);
+      completed += 1;
+      await params.onTaskSuccess?.(task, i, ordered.length);
+    } catch (err) {
+      if (
+        params.signal?.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return { completed, failed, cancelled: true };
+      }
+      failed += 1;
+      params.onTaskError?.(
+        task,
+        err instanceof Error ? err.message : 'Download failed',
+      );
+    }
+
+    if (i < ordered.length - 1 && !params.signal?.aborted) {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+    }
+  }
+
+  return { completed, failed, cancelled: false };
 }
 
 export function captureTaskFrame(

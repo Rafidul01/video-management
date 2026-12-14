@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Video Manage',
+  title: 'ClipsManager',
   description: 'Daily TikTok video queue, AI identification, and delivery sheets (B1, B2, B3)',
 };
 

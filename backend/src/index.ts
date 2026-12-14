@@ -18,7 +18,15 @@ const allowedOrigins = env.CORS_ORIGIN.split(',')
 
 app.use(
   cors({
-    origin: [...new Set([...allowedOrigins, 'http://localhost:3000', 'http://127.0.0.1:3000'])],
+    origin: [
+      ...new Set([
+        ...allowedOrigins,
+        'http://localhost:3000',
+        'http://127.0.0.1:3000',
+        'https://clipsmanager.vercel.app',
+        'https://clipsmanager-rafiduls-projects.vercel.app',
+      ]),
+    ],
     credentials: true,
     exposedHeaders: ['Content-Disposition'],
   }),
