@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { env } from '../config/env.js';
@@ -184,4 +185,89 @@ export async function captureFrameAtTimestamp(
   await extractFrameAt(videoFullPath, outputFullPath, Number(targetTimestamp.toFixed(2)));
 
   return { frameFilename, durationSeconds };
+}
+
+export async function extractInspectionMedia(videoFullPath: string): Promise<{
+  framesBase64: string[];
+  audioBase64: string | null;
+  durationSeconds: number | null;
+}> {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'video-manage-ai-'));
+  try {
+    const durationSeconds = await getVideoDurationSeconds(videoFullPath);
+    const timestamps = computeKeyframeTimestamps(durationSeconds, 4);
+
+    const framesBase64: string[] = [];
+    for (let i = 0; i < timestamps.length; i++) {
+      const framePath = path.join(tempDir, `ai-frame-${i + 1}.jpg`);
+      try {
+        await execFileAsync(
+          env.FFMPEG_PATH,
+          [
+            '-ss',
+            String(Math.max(0, timestamps[i])),
+            '-i',
+            videoFullPath,
+            '-vf',
+            "scale='min(720,iw)':-2",
+            '-frames:v',
+            '1',
+            '-q:v',
+            '4',
+            '-y',
+            framePath,
+          ],
+          { timeout: 30_000 },
+        );
+        const buf = await fs.readFile(framePath);
+        if (buf.length > 0) {
+          framesBase64.push(buf.toString('base64'));
+        }
+      } catch {
+        // Continue trying remaining timestamps
+      }
+    }
+
+    if (framesBase64.length === 0) {
+      throw new Error('Could not extract any frames for AI analysis');
+    }
+
+    // Extract a lightweight mono MP3 audio sample (up to 90s) so Gemini hears dialogue too.
+    let audioBase64: string | null = null;
+    const audioPath = path.join(tempDir, 'ai-audio.mp3');
+    try {
+      await execFileAsync(
+        env.FFMPEG_PATH,
+        [
+          '-i',
+          videoFullPath,
+          '-vn',
+          '-t',
+          '90',
+          '-ac',
+          '1',
+          '-ar',
+          '16000',
+          '-b:a',
+          '32k',
+          '-f',
+          'mp3',
+          '-y',
+          audioPath,
+        ],
+        { timeout: 30_000 },
+      );
+      const audioBuf = await fs.readFile(audioPath);
+      if (audioBuf.length > 512 && audioBuf.length <= 4 * 1024 * 1024) {
+        audioBase64 = audioBuf.toString('base64');
+      }
+    } catch {
+      // Clip may have no audio track; frames + metadata are still usable.
+      audioBase64 = null;
+    }
+
+    return { framesBase64, audioBase64, durationSeconds };
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
 }

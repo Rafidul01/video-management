@@ -5,6 +5,7 @@ import express, { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db/prisma.js';
 import { AppError } from '../middleware/error.js';
+import { AiRateLimitError, analyzeTaskWithAi } from '../services/ai.service.js';
 import {
   buildDownloadFilename,
   downloadTikTokVideoToTemp,
@@ -281,3 +282,57 @@ tasksRouter.post(
     res.status(202).json({ task, job });
   },
 );
+
+const analyzeTaskSchema = z.object({
+  pinOverride: z.string().trim().optional(),
+  sceneHint: z.string().trim().optional(),
+  dialogueHint: z.string().trim().optional(),
+  regenerate: z.boolean().optional().default(false),
+});
+
+const confirmGenerateSchema = z.object({
+  pin: z.string().trim().min(1, 'Confirmed Movie/TV pin is required'),
+  sceneHint: z.string().trim().optional(),
+  dialogueHint: z.string().trim().optional(),
+});
+
+tasksRouter.post('/:id/analyze', async (req, res) => {
+  const id = z.string().min(1).parse(req.params.id);
+  const body = analyzeTaskSchema.parse(req.body ?? {});
+
+  try {
+    const result = await analyzeTaskWithAi(id, {
+      pinOverride: body.pinOverride,
+      sceneHint: body.sceneHint,
+      dialogueHint: body.dialogueHint,
+      regenerate: body.regenerate,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof AiRateLimitError) {
+      throw new AppError(429, `Gemini rate limit reached: ${err.message}`);
+    }
+    throw err;
+  }
+});
+
+tasksRouter.post('/:id/confirm-generate', async (req, res) => {
+  const id = z.string().min(1).parse(req.params.id);
+  const body = confirmGenerateSchema.parse(req.body);
+
+  try {
+    const result = await analyzeTaskWithAi(id, {
+      pinOverride: body.pin,
+      sceneHint: body.sceneHint,
+      dialogueHint: body.dialogueHint,
+      confirmPin: true,
+      regenerate: true,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof AiRateLimitError) {
+      throw new AppError(429, `Gemini rate limit reached: ${err.message}`);
+    }
+    throw err;
+  }
+});

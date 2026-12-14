@@ -2,6 +2,8 @@
 
 import { useState } from 'react';
 import {
+  analyzeDayBatch,
+  analyzeTask,
   closeBatch,
   deleteDayBatch,
   deleteTaskAndShift,
@@ -18,6 +20,7 @@ import {
 import { ConfirmModal } from './ConfirmModal';
 import { MediaPreviewModal } from './MediaPreviewModal';
 import { StatusBadgeDropdown } from './StatusBadgeDropdown';
+import { TaskReviewDrawer } from './TaskReviewDrawer';
 
 function formatBatchDate(iso: string) {
   return new Date(iso).toLocaleDateString('en-US', {
@@ -31,6 +34,7 @@ function formatBatchDate(iso: string) {
 export function BatchTable({
   sheetCode,
   batches,
+  analyzingTaskIds = [],
   statusFilter,
   searchQuery,
   onMutated,
@@ -38,16 +42,19 @@ export function BatchTable({
 }: {
   sheetCode: SheetCode;
   batches: DailyBatchWithSlots[];
+  analyzingTaskIds?: string[];
   statusFilter: TaskStatus | 'ALL';
   searchQuery: string;
   onMutated: () => void;
   onDayClosed?: (batchDate: string) => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [analyzingId, setAnalyzingId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
-  const [downloadFeedbackError, setDownloadFeedbackError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [previewTask, setPreviewTask] = useState<VideoTask | null>(null);
+  const [reviewTask, setReviewTask] = useState<VideoTask | null>(null);
   const [pendingDelete, setPendingDelete] = useState<
     | { kind: 'task'; task: VideoTask }
     | { kind: 'day'; batch: DailyBatchWithSlots }
@@ -94,17 +101,48 @@ export function BatchTable({
   }
 
   async function handleDownloadToDevice(task: VideoTask) {
-    setDownloadFeedbackError(null);
+    setActionError(null);
     setDownloadingId(task.id);
     try {
       await downloadTaskVideoToDevice(task);
       onMutated();
     } catch (err) {
-      setDownloadFeedbackError(
+      setActionError(
         err instanceof Error ? err.message : 'Failed to download video to device',
       );
     } finally {
       setDownloadingId(null);
+    }
+  }
+
+  async function handleAnalyzeTask(task: VideoTask) {
+    setActionError(null);
+    setAnalyzingId(task.id);
+    try {
+      const res = await analyzeTask(task.id);
+      if (reviewTask?.id === task.id) {
+        setReviewTask(res.task);
+      }
+      onMutated();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'AI analysis failed');
+    } finally {
+      setAnalyzingId(null);
+    }
+  }
+
+  async function handleAnalyzeAll(batch: DailyBatchWithSlots) {
+    setActionError(null);
+    setBusyId(batch.id);
+    try {
+      await analyzeDayBatch(sheetCode, batch.id, false);
+      onMutated();
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Failed to queue Analyze All',
+      );
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -176,12 +214,12 @@ export function BatchTable({
 
   return (
     <div className="space-y-6">
-      {downloadFeedbackError && (
+      {actionError && (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
-          <span>Download failed: {downloadFeedbackError}</span>
+          <span>{actionError}</span>
           <button
             type="button"
-            onClick={() => setDownloadFeedbackError(null)}
+            onClick={() => setActionError(null)}
             className="shrink-0 text-rose-300 hover:text-white"
           >
             Dismiss
@@ -246,7 +284,22 @@ export function BatchTable({
                   Unlock Day
                 </button>
               ) : (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {batch.filledCount > 0 && (() => {
+                    const batchHasQueuedAi = batch.slots.some(
+                      (slotTask) => slotTask !== null && analyzingTaskIds.includes(slotTask.id),
+                    );
+                    return (
+                      <button
+                        type="button"
+                        disabled={busyId === batch.id || batchHasQueuedAi}
+                        onClick={() => handleAnalyzeAll(batch)}
+                        className="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-300 hover:bg-indigo-500/25 disabled:opacity-50"
+                      >
+                        {batchHasQueuedAi ? 'Analyzing Day...' : 'Analyze All'}
+                      </button>
+                    );
+                  })()}
                   {batch.filledCount > 0 && (
                     <button
                       type="button"
@@ -279,7 +332,7 @@ export function BatchTable({
                     <th className="px-3 py-2.5">Caption</th>
                     <th className="w-48 px-3 py-2.5">pin</th>
                     <th className="w-44 px-3 py-2.5">Status</th>
-                    <th className="w-52 px-3 py-2.5 text-right">Actions</th>
+                    <th className="w-64 px-3 py-2.5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70">
@@ -429,37 +482,62 @@ export function BatchTable({
                               handleStatusChange(task.id, nextStatus)
                             }
                           />
+                          {task.aiRawResponse?.needsContext && (
+                            <button
+                              type="button"
+                              onClick={() => setReviewTask(task)}
+                              className="mt-1 block text-[10px] font-medium text-amber-300 hover:underline"
+                            >
+                              Needs scene/title hint
+                            </button>
+                          )}
                         </td>
 
                         <td className="px-3 py-2.5 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              disabled={downloadingId === task.id}
-                              onClick={() => handleDownloadToDevice(task)}
-                              title="Download MP4 to your device"
-                              className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
-                            >
-                              {downloadingId === task.id ? 'Downloading...' : 'Download'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setPreviewTask(task)}
-                              className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
-                            >
-                              {task.videoPath ? 'Media' : 'Upload'}
-                            </button>
-                            {!batch.isClosed && (
-                              <button
-                                type="button"
-                                disabled={busyId === task.id}
-                                onClick={() => requestDeleteTask(task)}
-                                className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
-                              >
-                                Delete
-                              </button>
-                            )}
-                          </div>
+                          {(() => {
+                            const isAnalyzing =
+                              analyzingId === task.id || analyzingTaskIds.includes(task.id);
+                            return (
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isAnalyzing}
+                                  onClick={() => handleAnalyzeTask(task)}
+                                  title="Identify Movie/TV and generate tagline, caption, and pin"
+                                  className="rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[11px] font-medium text-indigo-300 hover:bg-indigo-500/25 disabled:opacity-50"
+                                >
+                                  {isAnalyzing ? 'Analyzing...' : 'Analyze'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setReviewTask(task)}
+                                  title="Review AI options, edit copy, and confirm pin"
+                                  className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
+                                >
+                                  Review
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={downloadingId === task.id}
+                                  onClick={() => handleDownloadToDevice(task)}
+                                  title="Download MP4 to your device"
+                                  className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
+                                >
+                                  {downloadingId === task.id ? 'Downloading...' : 'Download'}
+                                </button>
+                                {!batch.isClosed && (
+                                  <button
+                                    type="button"
+                                    disabled={busyId === task.id}
+                                    onClick={() => requestDeleteTask(task)}
+                                    className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                       </tr>
                     );
@@ -512,6 +590,15 @@ export function BatchTable({
         onClose={() => setPreviewTask(null)}
         onUpdated={(updated) => {
           setPreviewTask(updated);
+          onMutated();
+        }}
+      />
+
+      <TaskReviewDrawer
+        task={reviewTask}
+        onClose={() => setReviewTask(null)}
+        onUpdated={(updated) => {
+          setReviewTask(updated);
           onMutated();
         }}
       />

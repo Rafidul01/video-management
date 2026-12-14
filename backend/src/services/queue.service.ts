@@ -1,4 +1,4 @@
-import { Prisma, SheetCode, TaskStatus } from '@prisma/client';
+import { JobState, JobType, Prisma, SheetCode, TaskStatus } from '@prisma/client';
 import { prisma } from '../db/prisma.js';
 import { AppError } from '../middleware/error.js';
 import {
@@ -465,23 +465,34 @@ export async function getSheetBatchesWithSlots(sheetCode: SheetCode, limitDays =
     },
   });
 
-  const batches = await prisma.dailyBatch.findMany({
-    where: {
-      sheetId: sheet.id,
-      isClosed: false,
-      tasks: { some: {} },
-    },
-    orderBy: { batchDate: 'asc' },
-    take: limitDays,
-    include: {
-      tasks: {
-        orderBy: { slotIndex: 'asc' },
+  const [batches, activeAiJobs] = await Promise.all([
+    prisma.dailyBatch.findMany({
+      where: {
+        sheetId: sheet.id,
+        isClosed: false,
+        tasks: { some: {} },
       },
-    },
-  });
+      orderBy: { batchDate: 'asc' },
+      take: limitDays,
+      include: {
+        tasks: {
+          orderBy: { slotIndex: 'asc' },
+        },
+      },
+    }),
+    prisma.pipelineJob.findMany({
+      where: {
+        type: JobType.IDENTIFY_MEDIA,
+        state: { in: [JobState.PENDING, JobState.RUNNING] },
+        task: { sheetId: sheet.id },
+      },
+      select: { taskId: true },
+    }),
+  ]);
 
   return {
     sheet,
+    analyzingTaskIds: [...new Set(activeAiJobs.map((j) => j.taskId))],
     batches: batches.map((batch) => ({
       id: batch.id,
       batchDate: batch.batchDate,

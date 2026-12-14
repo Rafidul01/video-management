@@ -3,6 +3,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db/prisma.js';
 import { AppError } from '../middleware/error.js';
+import { enqueueBatchAiAnalysis } from '../services/ai.service.js';
+import { triggerJobRunner } from '../services/jobRunner.service.js';
 import { toUtcDateOnly } from '../services/queue.math.js';
 import {
   deleteDayBatch,
@@ -141,6 +143,21 @@ sheetsRouter.delete('/:code/batches/:batchId', async (req, res) => {
   res.json(result);
 });
 
+sheetsRouter.post('/:code/batches/:batchId/analyze', async (req, res) => {
+  const code = sheetCodeSchema.parse(req.params.code.toUpperCase());
+  const batchId = z.string().min(1).parse(req.params.batchId);
+  const body = z
+    .object({ force: z.boolean().optional().default(false) })
+    .parse(req.body ?? {});
+
+  const result = await enqueueBatchAiAnalysis(code, batchId, body.force);
+  if (result.queuedCount > 0) {
+    triggerJobRunner();
+  }
+
+  res.status(202).json({ ok: true, ...result });
+});
+
 sheetsRouter.post('/:code/batches/:batchId/unlock', async (req, res) => {
   const code = sheetCodeSchema.parse(req.params.code.toUpperCase());
   const batchId = z.string().min(1).parse(req.params.batchId);
@@ -182,4 +199,19 @@ sheetsRouter.delete('/:code/batches/:batchId', async (req, res) => {
 
   const result = await deleteDayBatch(code, batchId);
   res.json(result);
+});
+
+sheetsRouter.post('/:code/batches/:batchId/analyze', async (req, res) => {
+  const code = sheetCodeSchema.parse(req.params.code.toUpperCase());
+  const batchId = z.string().min(1).parse(req.params.batchId);
+  const body = z
+    .object({ force: z.boolean().optional().default(false) })
+    .parse(req.body ?? {});
+
+  const result = await enqueueBatchAiAnalysis(code, batchId, body.force);
+  if (result.queuedCount > 0) {
+    triggerJobRunner();
+  }
+
+  res.status(202).json({ ok: true, ...result });
 });

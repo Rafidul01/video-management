@@ -1,6 +1,8 @@
 import { JobState, JobType, Prisma, TaskStatus } from '@prisma/client';
 import { env } from '../config/env.js';
 import { prisma } from '../db/prisma.js';
+import { AppError } from '../middleware/error.js';
+import { AiRateLimitError, analyzeTaskWithAi } from './ai.service.js';
 import {
   downloadTikTokVideo,
   PermanentDownloadError,
@@ -175,18 +177,30 @@ async function processJob(job: ClaimedJob): Promise<void> {
     return;
   }
 
+  if (job.type === JobType.IDENTIFY_MEDIA) {
+    await analyzeTaskWithAi(task.id);
+    await prisma.pipelineJob.update({
+      where: { id: job.id },
+      data: { state: JobState.COMPLETED, lastError: null },
+    });
+    return;
+  }
+
   throw new PermanentDownloadError(`Job type ${job.type} is not yet implemented`);
 }
 
 async function handleJobFailure(job: ClaimedJob, err: unknown): Promise<void> {
   const message =
     err instanceof Error ? err.message : 'Unknown background job failure';
-  const permanent = err instanceof PermanentDownloadError;
+  const permanent =
+    err instanceof PermanentDownloadError ||
+    (err instanceof AppError && err.statusCode >= 400 && err.statusCode < 500);
   const shouldRetry = !permanent && job.attempts < MAX_ATTEMPTS;
 
   try {
     if (shouldRetry) {
-      const backoffMs = 15_000 * job.attempts;
+      const backoffMs =
+        err instanceof AiRateLimitError ? 45_000 * job.attempts : 15_000 * job.attempts;
       await prisma.pipelineJob.update({
         where: { id: job.id },
         data: {

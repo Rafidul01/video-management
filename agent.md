@@ -323,10 +323,10 @@ model PipelineJob {
 3. [x] Build PostgreSQL-backed background job runner (`PipelineJob` polling with `FOR UPDATE SKIP LOCKED`) so bulk pastes process asynchronously without blocking Express HTTP threads.
 
 ### Phase 5 — AI Identification, Confirmation & Copy Generation
-1. Build `ai.service.ts` (configurable provider, e.g., Gemini API):
+1. [x] Build `ai.service.ts` (configurable provider, e.g., Gemini API):
    - `identifyMediaFromFrames(framePaths, metadata)` -> structured JSON `{ title, type, years, confidence, reasoning }`.
    - `generatePostCopy(pin, context, framePath)` -> structured JSON `{ tagline, caption }`.
-2. Build `TaskReviewDrawer` in Next.js:
+2. [x] Build `TaskReviewDrawer` in Next.js:
    - Embedded HTML5 video player + frame selector + "Capture Current Frame".
    - AI guess confirmation box (`pin` editor + "Confirm & Generate Tagline/Caption").
    - Quick status buttons (`Ready for Review`, `Need Adjustment`, `Rejected`, `Approved`, `Scheduled`).

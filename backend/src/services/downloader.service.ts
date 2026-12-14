@@ -155,21 +155,36 @@ async function runYtDlp(
   return { videoFilename: finalFilename, fullPath };
 }
 
+export type TikTokMetadata = {
+  title: string | null;
+  contentDesc: string[];
+  authorNickname: string | null;
+  authorUsername: string | null;
+  musicTitle: string | null;
+  duration: number | null;
+};
+
 type TikWmResponse = {
   code?: number;
   msg?: string;
   data?: {
+    title?: string;
+    content_desc?: string[];
+    duration?: number;
     play?: string;
     hdplay?: string;
     wmplay?: string;
+    music_info?: {
+      title?: string;
+    };
+    author?: {
+      nickname?: string;
+      unique_id?: string;
+    };
   };
 };
 
-async function downloadViaTikWm(
-  safeUrl: string,
-  targetDir: string,
-  prefix: string,
-): Promise<{ videoFilename: string; fullPath: string }> {
+async function fetchTikWmInfo(safeUrl: string): Promise<NonNullable<TikWmResponse['data']>> {
   const apiUrl = `https://www.tikwm.com/api/?url=${encodeURIComponent(safeUrl)}&hd=1`;
 
   let payload: TikWmResponse | null = null;
@@ -188,7 +203,7 @@ async function downloadViaTikWm(
 
     payload = (await apiRes.json()) as TikWmResponse;
     if (payload.code === 0 && payload.data) {
-      break;
+      return payload.data;
     }
 
     // Free-tier TikWM has a 1 req/sec limit; brief retry once on rate-limit.
@@ -199,11 +214,36 @@ async function downloadViaTikWm(
     break;
   }
 
-  const mediaUrl =
-    payload?.data?.hdplay || payload?.data?.play || payload?.data?.wmplay;
+  throw new Error(payload?.msg || 'TikWM did not return video metadata');
+}
 
-  if (!payload || payload.code !== 0 || !mediaUrl) {
-    throw new Error(payload?.msg || 'TikWM did not return a downloadable video URL');
+export async function fetchTikTokMetadata(postUrl: string): Promise<TikTokMetadata | null> {
+  try {
+    const safeUrl = validateDownloadUrl(postUrl);
+    const data = await fetchTikWmInfo(safeUrl);
+    return {
+      title: data.title?.trim() || null,
+      contentDesc: Array.isArray(data.content_desc) ? data.content_desc : [],
+      authorNickname: data.author?.nickname?.trim() || null,
+      authorUsername: data.author?.unique_id?.trim() || null,
+      musicTitle: data.music_info?.title?.trim() || null,
+      duration: typeof data.duration === 'number' ? data.duration : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function downloadViaTikWm(
+  safeUrl: string,
+  targetDir: string,
+  prefix: string,
+): Promise<{ videoFilename: string; fullPath: string }> {
+  const data = await fetchTikWmInfo(safeUrl);
+  const mediaUrl = data.hdplay || data.play || data.wmplay;
+
+  if (!mediaUrl) {
+    throw new Error('TikWM did not return a downloadable video URL');
   }
 
   const videoRes = await fetch(mediaUrl, {
@@ -285,6 +325,67 @@ export async function downloadTikTokVideoToTemp(
     };
   } catch (err) {
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+/**
+ * Fetches TikTok metadata and downloads a lightweight temp clip (standard play stream)
+ * in a single TikWM lookup for fast AI inspection, falling back to yt-dlp if needed.
+ */
+export async function downloadTikTokForAi(postUrl: string): Promise<{
+  metadata: TikTokMetadata | null;
+  fullPath: string;
+  cleanup: () => Promise<void>;
+}> {
+  const safeUrl = validateDownloadUrl(postUrl);
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'video-manage-ai-dl-'));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  };
+
+  try {
+    try {
+      const data = await fetchTikWmInfo(safeUrl);
+      const metadata: TikTokMetadata = {
+        title: data.title?.trim() || null,
+        contentDesc: Array.isArray(data.content_desc) ? data.content_desc : [],
+        authorNickname: data.author?.nickname?.trim() || null,
+        authorUsername: data.author?.unique_id?.trim() || null,
+        musicTitle: data.music_info?.title?.trim() || null,
+        duration: typeof data.duration === 'number' ? data.duration : null,
+      };
+      const mediaUrl = data.play || data.hdplay || data.wmplay;
+      if (mediaUrl) {
+        const videoRes = await fetch(mediaUrl, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+            Referer: 'https://www.tiktok.com/',
+          },
+          signal: AbortSignal.timeout(env.DOWNLOAD_TIMEOUT_MS),
+        });
+        if (videoRes.ok && videoRes.body) {
+          const fullPath = path.join(tempDir, 'clip.mp4');
+          await pipeline(
+            Readable.fromWeb(
+              videoRes.body as unknown as import('node:stream/web').ReadableStream,
+            ),
+            createWriteStream(fullPath),
+          );
+          const stat = await fs.stat(fullPath).catch(() => null);
+          if (stat && stat.size > 0) {
+            return { metadata, fullPath, cleanup };
+          }
+        }
+      }
+    } catch {
+      // Fall back to yt-dlp if TikWM is unavailable.
+    }
+
+    const { fullPath } = await runYtDlp(safeUrl, tempDir, 'clip');
+    return { metadata: null, fullPath, cleanup };
+  } catch (err) {
+    await cleanup();
     throw err;
   }
 }

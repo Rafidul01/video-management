@@ -46,11 +46,13 @@ export function SheetWorkspaceClient({
   }, [sheetCode]);
 
   const hasActiveJobs =
-    data?.batches.some((batch) =>
+    (data?.analyzingTaskIds?.length ?? 0) > 0 ||
+    (data?.batches.some((batch) =>
       batch.slots.some(
-        (task) => task !== null && (task.status === 'PENDING' || task.status === 'DOWNLOADING'),
+        (task) => task !== null && task.status === 'DOWNLOADING',
       ),
-    ) ?? false;
+    ) ??
+      false);
 
   useEffect(() => {
     if (!hasActiveJobs) return;
@@ -207,6 +209,7 @@ export function SheetWorkspaceClient({
           <BatchTable
             sheetCode={sheetCode}
             batches={data.batches}
+            analyzingTaskIds={data.analyzingTaskIds ?? []}
             statusFilter={statusFilter}
             searchQuery={searchQuery}
             onMutated={refresh}

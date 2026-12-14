@@ -62,6 +62,29 @@ export const TASK_STATUS_META: Record<
   },
 };
 
+export type AiCaptionOption = {
+  text: string;
+  approach: string;
+  isBest: boolean;
+};
+
+export type AiAnalysisData = {
+  title: string;
+  mediaType: 'movie' | 'tv' | 'unknown';
+  years: string;
+  pin: string;
+  confidence: number;
+  needsContext: boolean;
+  clarificationQuestion: string | null;
+  detectedScene: string;
+  detectedDialogue: string | null;
+  tagline: string;
+  captions: AiCaptionOption[];
+  model: string;
+  analyzedAt: string;
+  tiktokTitle?: string | null;
+};
+
 export type VideoTask = {
   id: string;
   sheetId: string;
@@ -81,6 +104,8 @@ export type VideoTask = {
   isTitleConfirmed: boolean;
   aiCandidateTitle: string | null;
   aiCandidateYear: string | null;
+  aiConfidence: number | null;
+  aiRawResponse: AiAnalysisData | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -119,6 +144,7 @@ export type SheetInfo = {
 
 export type SheetBatchesResponse = {
   sheet: SheetInfo;
+  analyzingTaskIds?: string[];
   batches: DailyBatchWithSlots[];
 };
 
@@ -381,5 +407,45 @@ export function deleteDayBatch(
 export function rebalanceSheet(code: SheetCode) {
   return apiRequest(`/api/sheets/${code}/rebalance`, {
     method: 'POST',
+  });
+}
+
+export function analyzeTask(
+  taskId: string,
+  payload?: {
+    pinOverride?: string;
+    sceneHint?: string;
+    dialogueHint?: string;
+    regenerate?: boolean;
+  },
+): Promise<{ task: VideoTask; analysis: AiAnalysisData }> {
+  return apiRequest(`/api/tasks/${taskId}/analyze`, {
+    method: 'POST',
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+export function confirmGenerateTask(
+  taskId: string,
+  payload: {
+    pin: string;
+    sceneHint?: string;
+    dialogueHint?: string;
+  },
+): Promise<{ task: VideoTask; analysis: AiAnalysisData }> {
+  return apiRequest(`/api/tasks/${taskId}/confirm-generate`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function analyzeDayBatch(
+  code: SheetCode,
+  batchId: string,
+  force = false,
+): Promise<{ ok: boolean; queuedCount: number; batchId: string }> {
+  return apiRequest(`/api/sheets/${code}/batches/${batchId}/analyze`, {
+    method: 'POST',
+    body: JSON.stringify({ force }),
   });
 }
