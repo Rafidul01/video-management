@@ -1,0 +1,419 @@
+'use client';
+
+import { useState } from 'react';
+import {
+  closeBatch,
+  deleteDayBatch,
+  deleteTaskAndShift,
+  unlockBatch,
+  updateTask,
+  type DailyBatchWithSlots,
+  type SheetCode,
+  type TaskStatus,
+  type VideoTask,
+} from '../lib/api';
+import { ConfirmModal } from './ConfirmModal';
+import { StatusBadgeDropdown } from './StatusBadgeDropdown';
+
+function formatBatchDate(iso: string) {
+  return new Date(iso).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+export function BatchTable({
+  sheetCode,
+  batches,
+  statusFilter,
+  searchQuery,
+  onMutated,
+  onDayClosed,
+}: {
+  sheetCode: SheetCode;
+  batches: DailyBatchWithSlots[];
+  statusFilter: TaskStatus | 'ALL';
+  searchQuery: string;
+  onMutated: () => void;
+  onDayClosed?: (batchDate: string) => void;
+}) {
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: 'task'; task: VideoTask }
+    | { kind: 'day'; batch: DailyBatchWithSlots }
+    | null
+  >(null);
+  const [editing, setEditing] = useState<{
+    taskId: string;
+    field: 'tagline' | 'caption' | 'pin';
+    value: string;
+  } | null>(null);
+
+  async function handleStatusChange(taskId: string, status: TaskStatus) {
+    setBusyId(taskId);
+    try {
+      await updateTask(taskId, { status });
+      onMutated();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function saveInlineEdit() {
+    if (!editing) return;
+    setBusyId(editing.taskId);
+    try {
+      await updateTask(editing.taskId, {
+        [editing.field]: editing.value.trim() || null,
+      });
+      setEditing(null);
+      onMutated();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function requestDeleteTask(task: VideoTask) {
+    setDeleteError(null);
+    setPendingDelete({ kind: 'task', task });
+  }
+
+  function requestDeleteDay(batch: DailyBatchWithSlots) {
+    setDeleteError(null);
+    setPendingDelete({ kind: 'day', batch });
+  }
+
+  async function confirmDelete() {
+    if (!pendingDelete) return;
+
+    const targetId =
+      pendingDelete.kind === 'task' ? pendingDelete.task.id : pendingDelete.batch.id;
+    setBusyId(targetId);
+    setDeleteError(null);
+
+    try {
+      if (pendingDelete.kind === 'task') {
+        await deleteTaskAndShift(pendingDelete.task.id);
+      } else {
+        await deleteDayBatch(sheetCode, pendingDelete.batch.id);
+      }
+      setPendingDelete(null);
+      onMutated();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Delete failed');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleCloseDay(batch: DailyBatchWithSlots) {
+    const confirmed = window.confirm(
+      `Close ${formatBatchDate(batch.batchDate)} and move it to Completed History?\n\nTasks in a closed batch are locked and will no longer shift when future tasks are edited.`,
+    );
+    if (!confirmed) return;
+
+    setBusyId(batch.id);
+    try {
+      await closeBatch(sheetCode, batch.id);
+      onDayClosed?.(batch.batchDate);
+      onMutated();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleUnlockDay(batchId: string) {
+    const confirmed = window.confirm(
+      'Unlock this day batch? Tasks in this batch can be edited or deleted (with cascading shift) again.',
+    );
+    if (!confirmed) return;
+
+    setBusyId(batchId);
+    try {
+      await unlockBatch(sheetCode, batchId);
+      onMutated();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  return (
+    <div className="space-y-6">
+      {batches.map((batch, batchIdx) => {
+        const visibleSlots = batch.slots.map((task, idx) => ({
+          slotNumber: idx + 1,
+          task,
+        }));
+
+        const filteredSlots = visibleSlots.filter(({ task }) => {
+          if (!task) {
+            return statusFilter === 'ALL' && !normalizedQuery;
+          }
+          if (statusFilter !== 'ALL' && task.status !== statusFilter) {
+            return false;
+          }
+          if (normalizedQuery) {
+            const haystack = [
+              task.postUrl,
+              task.tagline ?? '',
+              task.caption ?? '',
+              task.pin ?? '',
+            ]
+              .join(' ')
+              .toLowerCase();
+            return haystack.includes(normalizedQuery);
+          }
+          return true;
+        });
+
+        return (
+          <section
+            key={batch.id}
+            className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-4 py-3">
+              <div className="flex items-center gap-3">
+                <span className="text-sm font-semibold text-white">
+                  {batchIdx === 0 ? 'Active Day' : `Day ${batchIdx + 1}`} —{' '}
+                  {formatBatchDate(batch.batchDate)}
+                </span>
+                <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-300">
+                  {batch.filledCount} / {batch.dailyQuota} slots
+                </span>
+                {batch.isClosed && (
+                  <span className="rounded-full bg-slate-700 px-2.5 py-0.5 text-[11px] font-medium text-slate-300">
+                    Closed
+                  </span>
+                )}
+              </div>
+
+              {batch.isClosed ? (
+                <button
+                  type="button"
+                  disabled={busyId === batch.id}
+                  onClick={() => handleUnlockDay(batch.id)}
+                  className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+                >
+                  Unlock Day
+                </button>
+              ) : (
+                <div className="flex items-center gap-2">
+                  {batch.filledCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={busyId === batch.id}
+                      onClick={() => handleCloseDay(batch)}
+                      className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-50"
+                    >
+                      Close Day
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busyId === batch.id}
+                    onClick={() => requestDeleteDay(batch)}
+                    className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                  >
+                    Delete Day
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[920px] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-800 bg-rose-950/40 text-[11px] font-semibold tracking-wider text-rose-200 uppercase">
+                    <th className="w-12 px-3 py-2.5">#</th>
+                    <th className="w-64 px-3 py-2.5">Post Links</th>
+                    <th className="px-3 py-2.5">taglines</th>
+                    <th className="px-3 py-2.5">Caption</th>
+                    <th className="w-48 px-3 py-2.5">pin</th>
+                    <th className="w-44 px-3 py-2.5">Status</th>
+                    <th className="w-24 px-3 py-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {filteredSlots.map(({ slotNumber, task }) => {
+                    if (!task) {
+                      return (
+                        <tr
+                          key={`empty-${batch.id}-${slotNumber}`}
+                          className="bg-slate-950/30 text-slate-600"
+                        >
+                          <td className="px-3 py-2.5 font-mono">{slotNumber}</td>
+                          <td colSpan={6} className="px-3 py-2.5 italic">
+                            Empty quota slot
+                          </td>
+                        </tr>
+                      );
+                    }
+
+                    const isFaulty = task.status === 'REJECTED';
+
+                    return (
+                      <tr
+                        key={task.id}
+                        className={`transition ${
+                          isFaulty
+                            ? 'bg-rose-950/45 hover:bg-rose-950/60'
+                            : 'hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <td className="px-3 py-2.5 font-mono text-slate-400">
+                          {slotNumber}
+                        </td>
+
+                        <td className="max-w-64 px-3 py-2.5">
+                          <div className="flex items-center gap-2">
+                            <a
+                              href={task.postUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              title={task.postUrl}
+                              className="truncate text-sky-400 hover:underline"
+                            >
+                              {task.postUrl}
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => navigator.clipboard.writeText(task.postUrl)}
+                              title="Copy link"
+                              className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-white"
+                            >
+                              Copy
+                            </button>
+                          </div>
+                        </td>
+
+                        {(['tagline', 'caption', 'pin'] as const).map((field) => {
+                          const isEditingThis =
+                            editing?.taskId === task.id && editing.field === field;
+                          const val = task[field];
+
+                          return (
+                            <td key={field} className="px-3 py-2.5 align-top">
+                              {isEditingThis ? (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    autoFocus
+                                    value={editing.value}
+                                    onChange={(e) =>
+                                      setEditing({ ...editing, value: e.target.value })
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') saveInlineEdit();
+                                      if (e.key === 'Escape') setEditing(null);
+                                    }}
+                                    className="w-full rounded border border-indigo-500 bg-slate-950 px-2 py-1 text-xs text-white outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={saveInlineEdit}
+                                    className="rounded bg-indigo-600 px-2 py-1 text-[10px] text-white"
+                                  >
+                                    Save
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditing({
+                                      taskId: task.id,
+                                      field,
+                                      value: val ?? '',
+                                    })
+                                  }
+                                  className="w-full rounded px-1 py-0.5 text-left hover:bg-slate-800/70"
+                                >
+                                  {val ? (
+                                    <span className="line-clamp-2 text-slate-200">
+                                      {val}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-600 italic">
+                                      Click to add {field}
+                                    </span>
+                                  )}
+                                </button>
+                              )}
+                            </td>
+                          );
+                        })}
+
+                        <td className="px-3 py-2.5">
+                          <StatusBadgeDropdown
+                            value={task.status}
+                            disabled={busyId === task.id}
+                            onChange={(nextStatus) =>
+                              handleStatusChange(task.id, nextStatus)
+                            }
+                          />
+                        </td>
+
+                        <td className="px-3 py-2.5 text-right">
+                          {!batch.isClosed && (
+                            <button
+                              type="button"
+                              disabled={busyId === task.id}
+                              onClick={() => requestDeleteTask(task)}
+                              className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        );
+      })}
+
+      <ConfirmModal
+        open={pendingDelete !== null}
+        title={
+          pendingDelete?.kind === 'task'
+            ? `Delete link at slot #${pendingDelete.task.slotIndex}?`
+            : pendingDelete
+              ? `Delete ${formatBatchDate(pendingDelete.batch.batchDate)}?`
+              : ''
+        }
+        description={
+          pendingDelete?.kind === 'task'
+            ? "All subsequent links (and the next day's first link) will automatically shift up to fill this slot."
+            : pendingDelete
+              ? `This will permanently delete all ${pendingDelete.batch.filledCount} link(s) in this day sheet at once and remove the day.`
+              : ''
+        }
+        details={
+          pendingDelete?.kind === 'task' ? pendingDelete.task.postUrl : undefined
+        }
+        confirmLabel={pendingDelete?.kind === 'task' ? 'Delete Link' : 'Delete Day'}
+        variant="danger"
+        busy={
+          pendingDelete !== null &&
+          busyId ===
+            (pendingDelete.kind === 'task'
+              ? pendingDelete.task.id
+              : pendingDelete.batch.id)
+        }
+        error={deleteError}
+        onConfirm={confirmDelete}
+        onCancel={() => {
+          setPendingDelete(null);
+          setDeleteError(null);
+        }}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Builds & caches
+.next/
+dist/
+out/
+build/
+*.tsbuildinfo
+
+# Environment & local secrets
+.env
+.env*.local
+!.env.example
+
+# Media storage
+storage/
+backend/storage/
+
+# OS & logs
+.DS_Store
+*.log
+npm-debug.log*

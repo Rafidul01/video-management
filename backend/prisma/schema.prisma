@@ -1,0 +1,117 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum SheetCode {
+  B1
+  B2
+  B3
+}
+
+enum TaskStatus {
+  PENDING
+  DOWNLOADING
+  DOWNLOADED
+  READY_FOR_REVIEW
+  NEED_ADJUSTMENT
+  REJECTED
+  APPROVED
+  SCHEDULED
+}
+
+enum JobType {
+  DOWNLOAD_VIDEO
+  EXTRACT_FRAMES
+  IDENTIFY_MEDIA
+  GENERATE_COPY
+}
+
+enum JobState {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+model Sheet {
+  id         String       @id @default(cuid())
+  code       SheetCode    @unique
+  name       String
+  dailyQuota Int
+  batches    DailyBatch[]
+  tasks      VideoTask[]
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+}
+
+model DailyBatch {
+  id        String      @id @default(cuid())
+  sheetId   String
+  sheet     Sheet       @relation(fields: [sheetId], references: [id], onDelete: Cascade)
+  batchDate DateTime    @db.Date
+  isClosed  Boolean     @default(false)
+  closedAt  DateTime?
+  tasks     VideoTask[]
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@unique([sheetId, batchDate])
+  @@index([sheetId, batchDate])
+  @@index([isClosed, closedAt])
+}
+
+model VideoTask {
+  id                String        @id @default(cuid())
+  sheetId           String
+  sheet             Sheet         @relation(fields: [sheetId], references: [id], onDelete: Cascade)
+  batchId           String
+  batch             DailyBatch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  slotIndex         Int
+  postUrl           String
+  normalizedUrl     String
+  status            TaskStatus    @default(PENDING)
+
+  videoPath         String?
+  framePaths        String[]      @default([])
+  selectedFramePath String?
+  downloadError     String?
+
+  aiCandidateTitle  String?
+  aiCandidateYear   String?
+  aiConfidence      Float?
+  aiRawResponse     Json?
+  isTitleConfirmed  Boolean       @default(false)
+
+  tagline           String?
+  caption           String?
+  pin               String?
+  notes             String?
+
+  jobs              PipelineJob[]
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  @@unique([batchId, slotIndex])
+  @@index([sheetId, normalizedUrl])
+  @@index([status])
+}
+
+model PipelineJob {
+  id        String    @id @default(cuid())
+  taskId    String
+  task      VideoTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  type      JobType
+  state     JobState  @default(PENDING)
+  attempts  Int       @default(0)
+  lastError String?
+  runAfter  DateTime  @default(now())
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([state, runAfter])
+}

@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "VideoTask" ALTER COLUMN "status" SET DEFAULT 'PENDING';
