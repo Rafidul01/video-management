@@ -344,7 +344,7 @@ export function TaskReviewDrawer({
           <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold text-slate-300">
-                taglines (short &amp; informative, no punctuation)
+                taglines (selected from generated captions, no punctuation)
               </label>
               {tagline && (
                 <button
@@ -430,6 +430,11 @@ export function TaskReviewDrawer({
                           {opt.isBest && (
                             <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
                               🔥 BEST
+                            </span>
+                          )}
+                          {opt.isTagline && (
+                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                              SCENE TAGLINE
                             </span>
                           )}
                           <span className="text-[11px] text-slate-500">{opt.approach}</span>

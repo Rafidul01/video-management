@@ -6,6 +6,7 @@ import { prisma } from '../db/prisma.js';
 import { AppError } from '../middleware/error.js';
 import {
   downloadTikTokForAi,
+  fetchImageAsBase64,
   fetchTikTokMetadata,
   type TikTokMetadata,
 } from './downloader.service.js';
@@ -16,6 +17,7 @@ export interface AiCaptionOption {
   text: string;
   approach: string;
   isBest: boolean;
+  isTagline: boolean;
 }
 
 export interface AiAnalysisData {
@@ -94,10 +96,19 @@ function preserveLeadCase(matched: string, replacement: string): string {
   return replacement;
 }
 
+function normalizeSentenceCase(line: string, capitalizeLead: boolean): string {
+  const withPronounI = line.replace(/\bi\b/g, 'I');
+  if (!capitalizeLead) {
+    return withPronounI;
+  }
+  return withPronounI.replace(/^[a-z]/, (ch) => ch.toUpperCase());
+}
+
 /**
  * Enforces the user's strict punctuation/expression rule on tagline & captions:
- * expands contractions ("he's" -> "he is", "don't" -> "do not") and strips
- * ".", ",", "-", "!", "?", quotes, apostrophes, and other punctuation.
+ * expands contractions ("he's" -> "he is", "don't" -> "do not"), strips
+ * ".", ",", "-", "!", "?", quotes, apostrophes, and ensures proper sentence
+ * capitalization (leading capital + pronoun "I" + preserved proper nouns).
  */
 export function sanitizeSocialText(raw: string, allowNewline = false): string {
   let text = raw.trim();
@@ -115,13 +126,15 @@ export function sanitizeSocialText(raw: string, allowNewline = false): string {
       .map((line) => line.replace(/\s+/g, ' ').trim())
       .filter(Boolean)
       .slice(0, 2)
+      .map((line, idx) => normalizeSentenceCase(line, idx === 0))
       .join('\n');
   }
 
-  return text.replace(/\s+/g, ' ').trim();
+  return normalizeSentenceCase(text.replace(/\s+/g, ' ').trim(), true);
 }
 
-const geminiOutputSchema = z.object({
+const identifyOutputSchema = z.object({
+  visibleTextClues: z.string().nullable().default(null),
   title: z.string().default('Unknown'),
   mediaType: z.enum(['movie', 'tv', 'unknown']).default('unknown'),
   years: z.string().default(''),
@@ -131,21 +144,12 @@ const geminiOutputSchema = z.object({
   clarificationQuestion: z.string().nullable().default(null),
   detectedScene: z.string().default(''),
   detectedDialogue: z.string().nullable().default(null),
-  tagline: z.string().default(''),
-  captions: z
-    .array(
-      z.object({
-        text: z.string(),
-        approach: z.string().default('Fan reaction'),
-        isBest: z.boolean().default(false),
-      }),
-    )
-    .default([]),
 });
 
-const GEMINI_RESPONSE_JSON_SCHEMA = {
+const IDENTIFY_RESPONSE_JSON_SCHEMA = {
   type: 'object',
   properties: {
+    visibleTextClues: { type: 'string', nullable: true },
     title: { type: 'string' },
     mediaType: { type: 'string', enum: ['movie', 'tv', 'unknown'] },
     years: { type: 'string' },
@@ -155,21 +159,9 @@ const GEMINI_RESPONSE_JSON_SCHEMA = {
     clarificationQuestion: { type: 'string', nullable: true },
     detectedScene: { type: 'string' },
     detectedDialogue: { type: 'string', nullable: true },
-    tagline: { type: 'string' },
-    captions: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          text: { type: 'string' },
-          approach: { type: 'string' },
-          isBest: { type: 'boolean' },
-        },
-        required: ['text', 'approach', 'isBest'],
-      },
-    },
   },
   required: [
+    'visibleTextClues',
     'title',
     'mediaType',
     'years',
@@ -179,22 +171,73 @@ const GEMINI_RESPONSE_JSON_SCHEMA = {
     'clarificationQuestion',
     'detectedScene',
     'detectedDialogue',
-    'tagline',
-    'captions',
   ],
 };
 
-function buildMasterSystemInstruction(): string {
+const copyOutputSchema = z.object({
+  captions: z
+    .array(
+      z.object({
+        text: z.string(),
+        approach: z.string().default('Fan reaction'),
+        isBest: z.boolean().default(false),
+        isTagline: z.boolean().default(false),
+      }),
+    )
+    .default([]),
+});
+
+const COPY_RESPONSE_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    captions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          text: { type: 'string' },
+          approach: { type: 'string' },
+          isBest: { type: 'boolean' },
+          isTagline: { type: 'boolean' },
+        },
+        required: ['text', 'approach', 'isBest', 'isTagline'],
+      },
+    },
+  },
+  required: ['captions'],
+};
+
+function buildIdentifySystemInstruction(): string {
+  return `You are a Movie & TV Scene Identification Specialist.
+Your ONLY job in Step 1 is to inspect the provided TikTok cover image, sequential video screenshots, spoken audio track, and TikTok metadata to accurately identify:
+1) Exact Movie or TV Series title + release year(s)
+2) Exactly what is happening in the scene + verbatim key spoken dialogue.
+
+CRITICAL IDENTIFICATION RULES
+- Read ANY burned-in text, title overlays, episode tags (e.g. "S01E08"), or watermarks on the cover image and opening screenshots FIRST before trusting hashtags.
+- TikTok creators often add broad franchise hashtags (for example "#fridaythe13th" on a "Crystal Lake" TV show clip). Always prefer the specific title/episode shown on screen or spoken in audio over generic hashtags.
+- Identify the exact actor/character/setting from the screenshots and audio whenever possible.
+- Format "pin" strictly as the plain title and year(s) with NO label prefix (never write "Movie:" or "TV:" inside pin):
+  - Example movie: "The Dark Knight (2008)"
+  - Example completed TV series: "Breaking Bad (2008–2013)"
+  - Example ongoing TV series: "The Rookie (2018–Present)"
+  - Include season info only when relevant and clear.
+- Pay attention to the actor's face and voice alongside specific title mentions in the TikTok caption (e.g., Michael C. Hall in "Dexter: Resurrection" vs young Dexter in "Dexter: Original Sin").
+- For "detectedScene", describe ONLY what is visibly happening in the screenshots and audibly happening in the audio. Never invent off-screen plot, character names, or events.
+- If the movie/show or scene is genuinely unclear even after checking screenshots, cover, audio, and metadata, set needsContext: true, confidence < 0.65, and provide one short clarificationQuestion.`;
+}
+
+function buildCopySystemInstruction(): string {
   return `MASTER PROMPT: INSTAGRAM MOVIE & TV REELS CAPTION WRITER
 
 YOUR ROLE
 You are a professional Instagram Reels Caption Writer specializing in movies, television series, entertainment, and cinematic moments.
+You will receive the verified Movie/Show, Scene description, optional Dialogue, and screenshots from Step 1.
 Your job is to:
-1) Identify the exact Movie or TV Series (and release year span) shown in the clip using the visual frames, spoken audio/dialogue, and TikTok metadata.
-2) Describe accurately what happens in the scene without inventing anything off-screen.
-3) Write a short, punchy, informative TAGLINE (3 to 7 words, smaller than the caption).
-4) Write exactly 5 distinct English CAPTION options following every rule below, and mark the single strongest option with isBest: true.
-5) Format the PINNED COMMENT (pin) strictly as Title (YYYY), Title (YYYY–YYYY), or Title (YYYY–Present) with season info only when directly relevant.
+1) Write exactly 5 distinct English CAPTION options based strictly on that verified scene and dialogue.
+2) Do NOT generate a separate tagline. Instead, pick two roles from those 5 generated captions:
+   - Mark the single strongest overall Reel caption with isBest: true (this becomes Caption).
+   - Mark the single caption among the 5 that describes the scene itself best and most clearly with isTagline: true (this becomes tagline; prefer picking a different option from isBest when another option describes the scene clearly).
 
 CAPTION FORMAT
 Every caption must:
@@ -205,15 +248,10 @@ Every caption must:
 - Feel like a real viewer reaction or observation without unnecessary explanations
 - Never write long movie or TV synopses
 
-TAGLINE FORMAT
-- Must be shorter than the caption (3 to 7 words)
-- Informative and grounded in what happens in the scene
-- Single line
-
-STRICT PUNCTUATION & CONTRACTION RULE (CRITICAL)
-- Do NOT use ".", ",", "-", "!", "?", ";", ":", quotes, hashtags, emojis, or apostrophes in tagline or any caption option.
+STRICT PUNCTUATION, CAPITALIZATION & CONTRACTION RULE (CRITICAL)
+- Use proper English capitalization wherever necessary: capitalize the first word of the caption, the pronoun "I", proper nouns (character names, actor names, movie/show titles, places), and acronyms (FBI, CIA, NYC, DNA). Keep regular words in natural sentence case.
+- Do NOT use ".", ",", "-", "!", "?", ";", ":", quotes, hashtags, emojis, or apostrophes in any caption option.
 - Never use contractions with apostrophes: write "he is", "she is", "it is", "do not", "does not", "cannot", "will not", "you are", "they are" instead of "he's", "don't", "can't".
-- Only the pin field keeps standard parentheses and year range dash like "Breaking Bad (2008–2013)".
 
 CAPTION WRITING STYLE & AVOID GENERIC AI SLOP
 Use 5 meaningfully different approaches (do NOT produce 5 rewordings of the same sentence):
@@ -227,23 +265,23 @@ NEVER use clichés: "A cinematic masterpiece", "An unforgettable journey", "A po
 AVOID repeatedly starting captions with: "This scene", "The way he", "Imagine", "When you", "Nothing beats".
 
 SCENE ACCURACY
-Never invent dialogue, character actions, character names, actor names, relationships, or off-screen plot events.
-If the movie/show or scene is genuinely unclear even with the frames, audio, and TikTok metadata, set needsContext: true, confidence < 0.65, and write one short clarificationQuestion instead of inventing details.`;
+Never invent dialogue, character actions, character names, actor names, relationships, or off-screen plot events not supported by the verified scene, dialogue, or screenshots.`;
 }
 
-function buildUserPrompt(params: {
+function buildIdentifyUserPrompt(params: {
   postUrl: string;
   metadata: TikTokMetadata | null;
   pinOverride?: string;
   sceneHint?: string;
   dialogueHint?: string;
-  previousCaptions?: string[];
-  hasFrames: boolean;
+  hasCover: boolean;
+  frameCount: number;
   hasAudio: boolean;
 }): string {
   const lines: string[] = [
-    `Analyze this TikTok Movie/TV Reel and return structured JSON.`,
+    `STEP 1: Inspect the screenshots${params.hasCover ? ' and TikTok cover image' : ''}${params.hasAudio ? ' plus audio track' : ''} to identify the Movie/TV Series and describe what happens in the scene.`,
     `TikTok URL: ${params.postUrl}`,
+    `Attached visuals: ${params.hasCover ? '1 TikTok cover image + ' : ''}${params.frameCount} sequential video screenshots (first screenshot is the opening frame).`,
   ];
 
   if (params.metadata) {
@@ -261,21 +299,36 @@ function buildUserPrompt(params: {
     }
   }
 
-  lines.push(
-    `Attached media: ${params.hasFrames ? 'keyframes from the clip' : 'none'}${params.hasAudio ? ' + clip audio track for spoken dialogue' : ''}.`,
-  );
-
   if (params.pinOverride?.trim()) {
-    lines.push(
-      `CONFIRMED MOVIE/SHOW PIN BY ADMIN: "${params.pinOverride.trim()}" — use this exact Movie/Show title and year format for pin, do NOT override it.`,
-    );
+    lines.push(`ADMIN PIN OVERRIDE (keep this exact pin): "${params.pinOverride.trim()}"`);
   }
   if (params.sceneHint?.trim()) {
-    lines.push(`ADMIN SCENE CONTEXT: ${params.sceneHint.trim()}`);
+    lines.push(`ADMIN SCENE HINT: ${params.sceneHint.trim()}`);
   }
   if (params.dialogueHint?.trim()) {
     lines.push(`ADMIN DIALOGUE HINT: ${params.dialogueHint.trim()}`);
   }
+
+  return lines.join('\n');
+}
+
+function buildCopyUserPrompt(params: {
+  pin: string;
+  mediaType: string;
+  detectedScene: string;
+  detectedDialogue: string | null;
+  previousCaptions?: string[];
+}): string {
+  const lines: string[] = [
+    `STEP 2: Generate 5 distinct Instagram Reels caption options using the verified identification below.`,
+    `Movie/Show: ${params.pin} (${params.mediaType})`,
+    `Scene: ${params.detectedScene}`,
+  ];
+
+  if (params.detectedDialogue) {
+    lines.push(`Dialogue: ${params.detectedDialogue}`);
+  }
+
   if (params.previousCaptions && params.previousCaptions.length > 0) {
     lines.push(
       `PREVIOUS CAPTIONS (generate genuinely different alternatives without repeating these): ${params.previousCaptions.join(' || ')}`,
@@ -283,7 +336,7 @@ function buildUserPrompt(params: {
   }
 
   lines.push(
-    `Remember: ZERO punctuation marks (".", ",", "-", "!", "?", "'") in tagline and all 5 captions. Write "he is" / "do not" instead of contractions. Make tagline smaller (3-7 words) but informative.`,
+    `Remember: use proper capital letters where necessary (first word, "I", character/actor/place names, acronyms), ZERO punctuation marks (".", ",", "-", "!", "?", "'") in all 5 captions, and write "he is" / "do not" instead of contractions. Mark isBest: true on the strongest caption and isTagline: true on the caption that describes the scene best.`,
   );
 
   return lines.join('\n');
@@ -293,15 +346,18 @@ type GeminiPart =
   | { text: string }
   | { inline_data: { mime_type: string; data: string } };
 
-async function callGeminiModel(
-  model: string,
-  parts: GeminiPart[],
-): Promise<{ status: number; rawText: string }> {
+async function callGeminiModel(params: {
+  model: string;
+  systemInstruction: string;
+  parts: GeminiPart[];
+  temperature: number;
+  responseJsonSchema: object;
+}): Promise<{ status: number; rawText: string }> {
   if (!env.GEMINI_API_KEY) {
     throw new AppError(400, 'GEMINI_API_KEY is not configured in backend/.env');
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent`;
   const res = await fetch(endpoint, {
     method: 'POST',
     headers: {
@@ -310,13 +366,13 @@ async function callGeminiModel(
     },
     body: JSON.stringify({
       system_instruction: {
-        parts: [{ text: buildMasterSystemInstruction() }],
+        parts: [{ text: params.systemInstruction }],
       },
-      contents: [{ role: 'user', parts }],
+      contents: [{ role: 'user', parts: params.parts }],
       generationConfig: {
-        temperature: 0.7,
+        temperature: params.temperature,
         responseMimeType: 'application/json',
-        responseJsonSchema: GEMINI_RESPONSE_JSON_SCHEMA,
+        responseJsonSchema: params.responseJsonSchema,
       },
     }),
     signal: AbortSignal.timeout(90_000),
@@ -333,16 +389,25 @@ export class AiRateLimitError extends Error {
   }
 }
 
-async function generateWithFallback(parts: GeminiPart[]): Promise<{
-  parsed: z.infer<typeof geminiOutputSchema>;
-  modelUsed: string;
-}> {
+async function generateStructuredWithFallback<T>(params: {
+  systemInstruction: string;
+  parts: GeminiPart[];
+  temperature: number;
+  responseJsonSchema: object;
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>;
+}): Promise<{ parsed: T; modelUsed: string }> {
   const models = [...new Set([env.GEMINI_MODEL, env.GEMINI_FALLBACK_MODEL].filter(Boolean))];
-  let lastError = 'Gemini request failed';
+  const errors: string[] = [];
   let sawRateLimit = false;
 
   for (const model of models) {
-    const { status, rawText } = await callGeminiModel(model, parts);
+    const { status, rawText } = await callGeminiModel({
+      model,
+      systemInstruction: params.systemInstruction,
+      parts: params.parts,
+      temperature: params.temperature,
+      responseJsonSchema: params.responseJsonSchema,
+    });
 
     if (status === 200) {
       let envelope: {
@@ -353,7 +418,7 @@ async function generateWithFallback(parts: GeminiPart[]): Promise<{
       try {
         envelope = JSON.parse(rawText);
       } catch {
-        lastError = `Invalid JSON envelope from ${model}`;
+        errors.push(`${model}: Invalid JSON envelope`);
         continue;
       }
 
@@ -363,7 +428,7 @@ async function generateWithFallback(parts: GeminiPart[]): Promise<{
         .trim();
 
       if (!jsonText) {
-        lastError = `Empty response text from ${model}`;
+        errors.push(`${model}: Empty response text`);
         continue;
       }
 
@@ -373,12 +438,12 @@ async function generateWithFallback(parts: GeminiPart[]): Promise<{
           .replace(/^```\s*/i, '')
           .replace(/\s*```$/, '')
           .trim();
-        const parsed = geminiOutputSchema.parse(JSON.parse(cleaned));
+        const parsed = params.schema.parse(JSON.parse(cleaned));
         return { parsed, modelUsed: model };
       } catch (err) {
-        lastError = `Schema validation failed on ${model}: ${
-          err instanceof Error ? err.message : 'invalid JSON'
-        }`;
+        errors.push(
+          `${model}: Schema validation failed: ${err instanceof Error ? err.message : 'invalid JSON'}`,
+        );
         continue;
       }
     }
@@ -396,58 +461,73 @@ async function generateWithFallback(parts: GeminiPart[]): Promise<{
     } catch {
       // Ignore parse failure
     }
-    lastError = `${model}: ${apiMessage}`;
+    const modelError = `${model}: ${apiMessage}`;
+    errors.push(modelError);
 
-    // Try fallback on 404, 429, or 5xx; fail fast on 400/401/403 auth errors.
     if (status === 400 || status === 401 || status === 403) {
-      throw new AppError(status, lastError);
+      throw new AppError(status, modelError);
     }
   }
 
+  const combined = errors.join(' | ') || 'Gemini request failed';
   if (sawRateLimit) {
-    throw new AiRateLimitError(lastError);
+    throw new AiRateLimitError(combined);
   }
-  throw new AppError(502, lastError);
+  throw new AppError(502, combined);
+}
+
+export function cleanPinLabel(rawPin: string): string {
+  return rawPin
+    .trim()
+    .replace(/^(?:tv\s*(?:series|show)?|movie|film|series|show)\s*:\s*/i, '')
+    .trim();
 }
 
 function normalizePin(
-  parsed: z.infer<typeof geminiOutputSchema>,
+  identified: z.infer<typeof identifyOutputSchema>,
   pinOverride?: string,
 ): string {
   if (pinOverride?.trim()) {
-    return pinOverride.trim();
+    return cleanPinLabel(pinOverride);
   }
-  if (parsed.pin.trim()) {
-    return parsed.pin.trim();
+  if (identified.pin.trim()) {
+    return cleanPinLabel(identified.pin);
   }
-  if (parsed.title.trim() && parsed.title.trim().toLowerCase() !== 'unknown') {
-    return parsed.years.trim()
-      ? `${parsed.title.trim()} (${parsed.years.trim()})`
-      : parsed.title.trim();
+  if (identified.title.trim() && identified.title.trim().toLowerCase() !== 'unknown') {
+    const cleanTitle = cleanPinLabel(identified.title);
+    return identified.years.trim()
+      ? `${cleanTitle} (${identified.years.trim()})`
+      : cleanTitle;
   }
   return '';
 }
 
-function normalizeAnalysisResult(
-  parsed: z.infer<typeof geminiOutputSchema>,
-  modelUsed: string,
-  tiktokTitle: string | null,
-  pinOverride?: string,
-): AiAnalysisData {
-  const sanitizedCaptions: AiCaptionOption[] = parsed.captions
+export function resolveCaptionsAndTagline(
+  rawCaptions: Array<{
+    text: string;
+    approach?: string;
+    isBest?: boolean;
+    isTagline?: boolean;
+  }>,
+): { captions: AiCaptionOption[]; bestCaption: string; tagline: string } {
+  const sanitizedCaptions: AiCaptionOption[] = rawCaptions
     .slice(0, 5)
     .map((opt) => ({
       text: sanitizeSocialText(opt.text, true),
-      approach: opt.approach.trim() || 'Fan reaction',
+      approach: opt.approach?.trim() || 'Fan reaction',
       isBest: Boolean(opt.isBest),
+      isTagline: Boolean(opt.isTagline),
     }))
     .filter((opt) => opt.text.length > 0);
 
-  if (sanitizedCaptions.length > 0 && !sanitizedCaptions.some((c) => c.isBest)) {
-    sanitizedCaptions[0].isBest = true;
+  if (sanitizedCaptions.length === 0) {
+    return { captions: [], bestCaption: '', tagline: '' };
   }
 
-  // Ensure strictly one caption is marked isBest.
+  // Ensure strictly one option is marked isBest.
+  if (!sanitizedCaptions.some((c) => c.isBest)) {
+    sanitizedCaptions[0].isBest = true;
+  }
   let foundBest = false;
   for (const opt of sanitizedCaptions) {
     if (opt.isBest && !foundBest) {
@@ -457,24 +537,28 @@ function normalizeAnalysisResult(
     }
   }
 
-  const sanitizedTagline = sanitizeSocialText(parsed.tagline, false);
-  const pin = normalizePin(parsed, pinOverride);
+  // Ensure strictly one option is marked isTagline (selected from the generated captions).
+  if (!sanitizedCaptions.some((c) => c.isTagline)) {
+    const fallbackTagline =
+      sanitizedCaptions.find((c) => !c.isBest) ?? sanitizedCaptions[0];
+    fallbackTagline.isTagline = true;
+  }
+  let foundTagline = false;
+  for (const opt of sanitizedCaptions) {
+    if (opt.isTagline && !foundTagline) {
+      foundTagline = true;
+    } else {
+      opt.isTagline = false;
+    }
+  }
+
+  const bestOption = sanitizedCaptions.find((c) => c.isBest) ?? sanitizedCaptions[0];
+  const taglineOption = sanitizedCaptions.find((c) => c.isTagline) ?? sanitizedCaptions[0];
 
   return {
-    title: parsed.title.trim() || 'Unknown',
-    mediaType: parsed.mediaType,
-    years: parsed.years.trim(),
-    pin,
-    confidence: Number(parsed.confidence.toFixed(2)),
-    needsContext: parsed.needsContext,
-    clarificationQuestion: parsed.clarificationQuestion?.trim() || null,
-    detectedScene: parsed.detectedScene.trim(),
-    detectedDialogue: parsed.detectedDialogue?.trim() || null,
-    tagline: sanitizedTagline,
     captions: sanitizedCaptions,
-    model: modelUsed,
-    analyzedAt: new Date().toISOString(),
-    tiktokTitle,
+    bestCaption: bestOption.text,
+    tagline: taglineOption.text.replace(/\s*\r?\n+\s*/g, ' ').trim(),
   };
 }
 
@@ -485,6 +569,7 @@ async function gatherTaskContextForAi(task: {
   framePaths: string[];
 }): Promise<{
   metadata: TikTokMetadata | null;
+  coverImage: { mimeType: string; data: string } | null;
   framesBase64: string[];
   audioBase64: string | null;
 }> {
@@ -497,8 +582,12 @@ async function gatherTaskContextForAi(task: {
         fetchTikTokMetadata(task.postUrl),
         extractInspectionMedia(fullVideoPath),
       ]);
+      const coverImage = metadata?.coverUrl
+        ? await fetchImageAsBase64(metadata.coverUrl)
+        : null;
       return {
         metadata,
+        coverImage,
         framesBase64: media.framesBase64,
         audioBase64: media.audioBase64,
       };
@@ -510,7 +599,7 @@ async function gatherTaskContextForAi(task: {
   // 2. If only extracted frame thumbnails exist on disk, reuse them when no video is stored.
   if (task.framePaths.length > 0) {
     const framesBase64: string[] = [];
-    for (const frameName of task.framePaths.slice(0, 5)) {
+    for (const frameName of task.framePaths.slice(0, 6)) {
       try {
         const buf = await fs.readFile(resolveFrameFilePath(frameName));
         if (buf.length > 0) {
@@ -522,16 +611,25 @@ async function gatherTaskContextForAi(task: {
     }
     if (framesBase64.length > 0) {
       const metadata = await fetchTikTokMetadata(task.postUrl);
-      return { metadata, framesBase64, audioBase64: null };
+      const coverImage = metadata?.coverUrl
+        ? await fetchImageAsBase64(metadata.coverUrl)
+        : null;
+      return { metadata, coverImage, framesBase64, audioBase64: null };
     }
   }
 
-  // 3. Otherwise, fetch metadata + lightweight temp clip in one TikWM call, extract frames + audio, and delete immediately.
+  // 3. Otherwise, take screenshots + audio from a temp download in os.tmpdir() and delete temp immediately.
   const temp = await downloadTikTokForAi(task.postUrl);
   try {
-    const media = await extractInspectionMedia(temp.fullPath);
+    const [media, coverImage] = await Promise.all([
+      extractInspectionMedia(temp.fullPath),
+      temp.metadata?.coverUrl
+        ? fetchImageAsBase64(temp.metadata.coverUrl)
+        : Promise.resolve(null),
+    ]);
     return {
       metadata: temp.metadata,
+      coverImage,
       framesBase64: media.framesBase64,
       audioBase64: media.audioBase64,
     };
@@ -561,25 +659,20 @@ export async function analyzeTaskWithAi(
       ? prevAi.captions.map((c) => c.text).filter(Boolean)
       : undefined;
 
-  const { metadata, framesBase64, audioBase64 } = await gatherTaskContextForAi(existing);
+  const { metadata, coverImage, framesBase64, audioBase64 } =
+    await gatherTaskContextForAi(existing);
 
-  const parts: GeminiPart[] = [
-    {
-      text: buildUserPrompt({
-        postUrl: existing.postUrl,
-        metadata,
-        pinOverride: options.pinOverride,
-        sceneHint: options.sceneHint ?? prevAi?.detectedScene,
-        dialogueHint: options.dialogueHint ?? prevAi?.detectedDialogue ?? undefined,
-        previousCaptions,
-        hasFrames: framesBase64.length > 0,
-        hasAudio: Boolean(audioBase64),
-      }),
-    },
-  ];
-
+  const imageParts: GeminiPart[] = [];
+  if (coverImage) {
+    imageParts.push({
+      inline_data: {
+        mime_type: coverImage.mimeType,
+        data: coverImage.data,
+      },
+    });
+  }
   for (const frameB64 of framesBase64) {
-    parts.push({
+    imageParts.push({
       inline_data: {
         mime_type: 'image/jpeg',
         data: frameB64,
@@ -587,27 +680,123 @@ export async function analyzeTaskWithAi(
     });
   }
 
-  if (audioBase64) {
-    parts.push({
-      inline_data: {
-        mime_type: 'audio/mp3',
-        data: audioBase64,
-      },
-    });
-  }
+  // STEP 1: Take screenshots + cover + audio first to detect exact Movie/Show & Scene.
+  // Skip Step 1 only when admin explicitly confirms BOTH pin and scene context.
+  let identified: z.infer<typeof identifyOutputSchema>;
+  let modelUsed = env.GEMINI_MODEL;
 
-  const { parsed, modelUsed } = await generateWithFallback(parts);
-  const analysis = normalizeAnalysisResult(
-    parsed,
-    modelUsed,
-    metadata?.title ?? null,
-    options.pinOverride,
+  const skipStep1 = Boolean(
+    options.confirmPin && options.pinOverride?.trim() && options.sceneHint?.trim(),
   );
 
+  if (skipStep1) {
+    identified = {
+      visibleTextClues: null,
+      title: options.pinOverride!.trim().replace(/\s*\([^)]*\)\s*$/, '') || 'Confirmed',
+      mediaType: prevAi?.mediaType ?? 'unknown',
+      years: prevAi?.years ?? '',
+      pin: options.pinOverride!.trim(),
+      confidence: 1,
+      needsContext: false,
+      clarificationQuestion: null,
+      detectedScene: options.sceneHint!.trim(),
+      detectedDialogue: options.dialogueHint?.trim() || prevAi?.detectedDialogue || null,
+    };
+  } else {
+    const step1Parts: GeminiPart[] = [
+      {
+        text: buildIdentifyUserPrompt({
+          postUrl: existing.postUrl,
+          metadata,
+          pinOverride: options.pinOverride,
+          sceneHint: options.sceneHint,
+          dialogueHint: options.dialogueHint,
+          hasCover: Boolean(coverImage),
+          frameCount: framesBase64.length,
+          hasAudio: Boolean(audioBase64),
+        }),
+      },
+      ...imageParts,
+    ];
+
+    if (audioBase64) {
+      step1Parts.push({
+        inline_data: {
+          mime_type: 'audio/mp3',
+          data: audioBase64,
+        },
+      });
+    }
+
+    const step1Result = await generateStructuredWithFallback({
+      systemInstruction: buildIdentifySystemInstruction(),
+      parts: step1Parts,
+      temperature: 0.2,
+      responseJsonSchema: IDENTIFY_RESPONSE_JSON_SCHEMA,
+      schema: identifyOutputSchema,
+    });
+
+    identified = step1Result.parsed;
+    modelUsed = step1Result.modelUsed;
+  }
+
+  const finalPin = normalizePin(identified, options.pinOverride);
+  const finalScene = options.sceneHint?.trim() || identified.detectedScene.trim();
+  const finalDialogue = options.dialogueHint?.trim() || identified.detectedDialogue?.trim() || null;
+
   const hasAdminOverride = Boolean(options.pinOverride?.trim() || options.sceneHint?.trim());
-  const isClear = !analysis.needsContext && (analysis.confidence >= 0.65 || hasAdminOverride);
-  const bestCaption =
-    analysis.captions.find((c) => c.isBest)?.text ?? analysis.captions[0]?.text ?? null;
+  const isClear = !identified.needsContext && (identified.confidence >= 0.65 || hasAdminOverride);
+
+  // STEP 2: Only generate captions/tagline once the movie/show and scene are clear.
+  let captions: AiCaptionOption[] = [];
+  let bestCaption: string | null = null;
+  let selectedTagline = '';
+
+  if (isClear && finalPin && finalScene) {
+    const step2Parts: GeminiPart[] = [
+      {
+        text: buildCopyUserPrompt({
+          pin: finalPin,
+          mediaType: identified.mediaType,
+          detectedScene: finalScene,
+          detectedDialogue: finalDialogue,
+          previousCaptions,
+        }),
+      },
+      ...imageParts,
+    ];
+
+    const step2Result = await generateStructuredWithFallback({
+      systemInstruction: buildCopySystemInstruction(),
+      parts: step2Parts,
+      temperature: 0.75,
+      responseJsonSchema: COPY_RESPONSE_JSON_SCHEMA,
+      schema: copyOutputSchema,
+    });
+
+    modelUsed = step2Result.modelUsed;
+    const resolved = resolveCaptionsAndTagline(step2Result.parsed.captions);
+    captions = resolved.captions;
+    bestCaption = resolved.bestCaption || null;
+    selectedTagline = resolved.tagline;
+  }
+
+  const analysis: AiAnalysisData = {
+    title: identified.title.trim() || 'Unknown',
+    mediaType: identified.mediaType,
+    years: identified.years.trim(),
+    pin: finalPin,
+    confidence: Number(identified.confidence.toFixed(2)),
+    needsContext: identified.needsContext,
+    clarificationQuestion: identified.clarificationQuestion?.trim() || null,
+    detectedScene: finalScene,
+    detectedDialogue: finalDialogue,
+    tagline: selectedTagline,
+    captions,
+    model: modelUsed,
+    analyzedAt: new Date().toISOString(),
+    tiktokTitle: metadata?.title ?? null,
+  };
 
   const preserveFinalStatus =
     existing.status === TaskStatus.APPROVED ||
@@ -627,7 +816,8 @@ export async function analyzeTaskWithAi(
       aiCandidateYear: analysis.years || existing.aiCandidateYear,
       aiConfidence: analysis.confidence,
       aiRawResponse: analysis as unknown as object,
-      isTitleConfirmed: Boolean(options.confirmPin || options.pinOverride?.trim()) || analysis.confidence >= 0.85,
+      isTitleConfirmed:
+        Boolean(options.confirmPin || options.pinOverride?.trim()) || analysis.confidence >= 0.85,
       pin: analysis.pin || existing.pin,
       tagline: isClear && analysis.tagline ? analysis.tagline : existing.tagline,
       caption: isClear && bestCaption ? bestCaption : existing.caption,

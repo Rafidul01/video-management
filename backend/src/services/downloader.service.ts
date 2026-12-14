@@ -162,6 +162,7 @@ export type TikTokMetadata = {
   authorUsername: string | null;
   musicTitle: string | null;
   duration: number | null;
+  coverUrl: string | null;
 };
 
 type TikWmResponse = {
@@ -171,6 +172,8 @@ type TikWmResponse = {
     title?: string;
     content_desc?: string[];
     duration?: number;
+    cover?: string;
+    origin_cover?: string;
     play?: string;
     hdplay?: string;
     wmplay?: string;
@@ -184,51 +187,96 @@ type TikWmResponse = {
   };
 };
 
+let tikWmChain: Promise<unknown> = Promise.resolve();
+let lastTikWmCallAt = 0;
+
+async function scheduleTikWmCall<T>(fn: () => Promise<T>): Promise<T> {
+  const next = tikWmChain.then(async () => {
+    const elapsed = Date.now() - lastTikWmCallAt;
+    if (elapsed < 1200) {
+      await new Promise((resolve) => setTimeout(resolve, 1200 - elapsed));
+    }
+    lastTikWmCallAt = Date.now();
+    return fn();
+  });
+  tikWmChain = next.catch(() => {});
+  return next;
+}
+
+function toTikTokMetadata(data: NonNullable<TikWmResponse['data']>): TikTokMetadata {
+  return {
+    title: data.title?.trim() || null,
+    contentDesc: Array.isArray(data.content_desc) ? data.content_desc : [],
+    authorNickname: data.author?.nickname?.trim() || null,
+    authorUsername: data.author?.unique_id?.trim() || null,
+    musicTitle: data.music_info?.title?.trim() || null,
+    duration: typeof data.duration === 'number' ? data.duration : null,
+    coverUrl: data.cover?.trim() || data.origin_cover?.trim() || null,
+  };
+}
+
 async function fetchTikWmInfo(safeUrl: string): Promise<NonNullable<TikWmResponse['data']>> {
-  const apiUrl = `https://www.tikwm.com/api/?url=${encodeURIComponent(safeUrl)}&hd=1`;
+  return scheduleTikWmCall(async () => {
+    const apiUrl = `https://www.tikwm.com/api/?url=${encodeURIComponent(safeUrl)}&hd=1`;
 
-  let payload: TikWmResponse | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const apiRes = await fetch(apiUrl, {
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
-      },
-      signal: AbortSignal.timeout(20_000),
-    });
+    let payload: TikWmResponse | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const apiRes = await fetch(apiUrl, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+        },
+        signal: AbortSignal.timeout(20_000),
+      });
 
-    if (!apiRes.ok) {
-      throw new Error(`TikWM API returned HTTP ${apiRes.status}`);
+      if (!apiRes.ok) {
+        throw new Error(`TikWM API returned HTTP ${apiRes.status}`);
+      }
+
+      payload = (await apiRes.json()) as TikWmResponse;
+      if (payload.code === 0 && payload.data) {
+        return payload.data;
+      }
+
+      if (attempt < 2 && payload.msg?.toLowerCase().includes('limit')) {
+        await new Promise((resolve) => setTimeout(resolve, 1300));
+        continue;
+      }
+      break;
     }
 
-    payload = (await apiRes.json()) as TikWmResponse;
-    if (payload.code === 0 && payload.data) {
-      return payload.data;
-    }
-
-    // Free-tier TikWM has a 1 req/sec limit; brief retry once on rate-limit.
-    if (attempt === 0 && payload.msg?.toLowerCase().includes('limit')) {
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      continue;
-    }
-    break;
-  }
-
-  throw new Error(payload?.msg || 'TikWM did not return video metadata');
+    throw new Error(payload?.msg || 'TikWM did not return video metadata');
+  });
 }
 
 export async function fetchTikTokMetadata(postUrl: string): Promise<TikTokMetadata | null> {
   try {
     const safeUrl = validateDownloadUrl(postUrl);
     const data = await fetchTikWmInfo(safeUrl);
-    return {
-      title: data.title?.trim() || null,
-      contentDesc: Array.isArray(data.content_desc) ? data.content_desc : [],
-      authorNickname: data.author?.nickname?.trim() || null,
-      authorUsername: data.author?.unique_id?.trim() || null,
-      musicTitle: data.music_info?.title?.trim() || null,
-      duration: typeof data.duration === 'number' ? data.duration : null,
-    };
+    return toTikTokMetadata(data);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchImageAsBase64(imageUrl: string): Promise<{
+  mimeType: string;
+  data: string;
+} | null> {
+  try {
+    const res = await fetch(imageUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+        Referer: 'https://www.tiktok.com/',
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return null;
+    const contentType = res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/jpeg';
+    if (!contentType.startsWith('image/')) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0 || buf.length > 4 * 1024 * 1024) return null;
+    return { mimeType: contentType, data: buf.toString('base64') };
   } catch {
     return null;
   }
@@ -345,16 +393,10 @@ export async function downloadTikTokForAi(postUrl: string): Promise<{
   };
 
   try {
+    let tikWmErrMsg: string | null = null;
     try {
       const data = await fetchTikWmInfo(safeUrl);
-      const metadata: TikTokMetadata = {
-        title: data.title?.trim() || null,
-        contentDesc: Array.isArray(data.content_desc) ? data.content_desc : [],
-        authorNickname: data.author?.nickname?.trim() || null,
-        authorUsername: data.author?.unique_id?.trim() || null,
-        musicTitle: data.music_info?.title?.trim() || null,
-        duration: typeof data.duration === 'number' ? data.duration : null,
-      };
+      const metadata = toTikTokMetadata(data);
       const mediaUrl = data.play || data.hdplay || data.wmplay;
       if (mediaUrl) {
         const videoRes = await fetch(mediaUrl, {
@@ -378,12 +420,18 @@ export async function downloadTikTokForAi(postUrl: string): Promise<{
           }
         }
       }
-    } catch {
-      // Fall back to yt-dlp if TikWM is unavailable.
+      tikWmErrMsg = 'TikWM did not return a valid video stream';
+    } catch (tikErr) {
+      tikWmErrMsg = tikErr instanceof Error ? tikErr.message : String(tikErr);
     }
 
-    const { fullPath } = await runYtDlp(safeUrl, tempDir, 'clip');
-    return { metadata: null, fullPath, cleanup };
+    try {
+      const { fullPath } = await runYtDlp(safeUrl, tempDir, 'clip');
+      return { metadata: null, fullPath, cleanup };
+    } catch (ytErr) {
+      const ytMsg = ytErr instanceof Error ? ytErr.message : String(ytErr);
+      throw new Error(`${tikWmErrMsg} | ${ytMsg}`);
+    }
   } catch (err) {
     await cleanup();
     throw err;

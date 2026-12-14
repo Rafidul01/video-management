@@ -18,6 +18,7 @@ import {
   type VideoTask,
 } from '../lib/api';
 import { ConfirmModal } from './ConfirmModal';
+import { CopyIconButton } from './CopyIconButton';
 import { MediaPreviewModal } from './MediaPreviewModal';
 import { StatusBadgeDropdown } from './StatusBadgeDropdown';
 import { TaskReviewDrawer } from './TaskReviewDrawer';
@@ -392,14 +393,7 @@ export function BatchTable({
                             >
                               {task.postUrl}
                             </a>
-                            <button
-                              type="button"
-                              onClick={() => navigator.clipboard.writeText(task.postUrl)}
-                              title="Copy link"
-                              className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-white"
-                            >
-                              Copy
-                            </button>
+                            <CopyIconButton text={task.postUrl} label="Copy link" />
                           </div>
                           {task.downloadError && (
                             <div className="mt-1 flex items-center gap-2 text-[10px] text-rose-300">
@@ -448,27 +442,35 @@ export function BatchTable({
                                   </button>
                                 </div>
                               ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setEditing({
-                                      taskId: task.id,
-                                      field,
-                                      value: val ?? '',
-                                    })
-                                  }
-                                  className="w-full rounded px-1 py-0.5 text-left hover:bg-slate-800/70"
-                                >
-                                  {val ? (
-                                    <span className="line-clamp-2 text-slate-200">
-                                      {val}
-                                    </span>
-                                  ) : (
-                                    <span className="text-slate-600 italic">
-                                      Click to add {field}
-                                    </span>
+                                <div className="flex items-start gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEditing({
+                                        taskId: task.id,
+                                        field,
+                                        value: val ?? '',
+                                      })
+                                    }
+                                    className="min-w-0 flex-1 rounded px-1 py-0.5 text-left hover:bg-slate-800/70"
+                                  >
+                                    {val ? (
+                                      <span className="line-clamp-2 text-slate-200">
+                                        {val}
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-600 italic">
+                                        Click to add {field}
+                                      </span>
+                                    )}
+                                  </button>
+                                  {val && (
+                                    <CopyIconButton
+                                      text={val}
+                                      label={`Copy ${field === 'pin' ? 'title (pin)' : field}`}
+                                    />
                                   )}
-                                </button>
+                                </div>
                               )}
                             </td>
                           );

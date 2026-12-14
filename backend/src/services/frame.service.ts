@@ -49,6 +49,33 @@ export function computeKeyframeTimestamps(
   return [...new Set(timestamps)];
 }
 
+/**
+ * Computes timestamps for AI visual inspection: always includes an opening
+ * frame (where creators put title overlays/episode cards) plus evenly spread
+ * scene keyframes across the clip.
+ */
+export function computeInspectionTimestamps(durationSeconds: number | null): number[] {
+  if (!durationSeconds || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return [0.25, 1.5];
+  }
+  if (durationSeconds < 1.2) {
+    return [0.15, Number(Math.max(0.2, durationSeconds * 0.65).toFixed(2))];
+  }
+
+  const candidates = [
+    Math.min(0.4, durationSeconds * 0.05),
+    durationSeconds * 0.18,
+    durationSeconds * 0.36,
+    durationSeconds * 0.55,
+    durationSeconds * 0.74,
+    durationSeconds * 0.9,
+  ].map((ts) =>
+    Number(Math.min(Math.max(0.15, ts), Math.max(0.15, durationSeconds - 0.1)).toFixed(2)),
+  );
+
+  return [...new Set(candidates)];
+}
+
 export async function getVideoDurationSeconds(videoFullPath: string): Promise<number | null> {
   try {
     const { stdout } = await execFileAsync(
@@ -195,7 +222,7 @@ export async function extractInspectionMedia(videoFullPath: string): Promise<{
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'video-manage-ai-'));
   try {
     const durationSeconds = await getVideoDurationSeconds(videoFullPath);
-    const timestamps = computeKeyframeTimestamps(durationSeconds, 4);
+    const timestamps = computeInspectionTimestamps(durationSeconds);
 
     const framesBase64: string[] = [];
     for (let i = 0; i < timestamps.length; i++) {
@@ -209,11 +236,11 @@ export async function extractInspectionMedia(videoFullPath: string): Promise<{
             '-i',
             videoFullPath,
             '-vf',
-            "scale='min(720,iw)':-2",
+            "scale='min(960,iw)':-2",
             '-frames:v',
             '1',
             '-q:v',
-            '4',
+            '3',
             '-y',
             framePath,
           ],

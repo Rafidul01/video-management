@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildDownloadFilename } from '../downloader.service.js';
-import { computeKeyframeTimestamps } from '../frame.service.js';
+import {
+  computeInspectionTimestamps,
+  computeKeyframeTimestamps,
+} from '../frame.service.js';
 import { assertSafeFilename } from '../storage.service.js';
 
 test('computeKeyframeTimestamps selects 3 spread timestamps for normal clips', () => {
@@ -12,6 +15,13 @@ test('computeKeyframeTimestamps selects 3 spread timestamps for normal clips', (
 test('computeKeyframeTimestamps handles sub-second and unknown durations safely', () => {
   assert.deepEqual(computeKeyframeTimestamps(0.6, 3), [0.3]);
   assert.deepEqual(computeKeyframeTimestamps(null, 3), [0.5]);
+});
+
+test('computeInspectionTimestamps captures opening frame plus spread screenshots', () => {
+  const ts = computeInspectionTimestamps(60);
+  assert.equal(ts.length, 6);
+  assert.ok(ts[0] <= 0.5);
+  assert.ok(ts[5] > 50);
 });
 
 test('assertSafeFilename accepts valid media filenames and rejects path traversal', () => {

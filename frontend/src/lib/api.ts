@@ -66,6 +66,7 @@ export type AiCaptionOption = {
   text: string;
   approach: string;
   isBest: boolean;
+  isTagline?: boolean;
 };
 
 export type AiAnalysisData = {

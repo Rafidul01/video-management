@@ -14,6 +14,7 @@ import {
   type VideoTask,
 } from '../lib/api';
 import { AppShell } from './AppShell';
+import { CopyIconButton } from './CopyIconButton';
 
 const FILTER_OPTIONS: Array<SheetCode | 'ALL'> = ['ALL', 'B1', 'B2', 'B3'];
 
@@ -280,24 +281,38 @@ export function CompletedHistoryClient({
                                 >
                                   {task.postUrl}
                                 </a>
-                                <button
-                                  type="button"
-                                  onClick={() => navigator.clipboard.writeText(task.postUrl)}
-                                  title="Copy link"
-                                  className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-white"
-                                >
-                                  Copy
-                                </button>
+                                <CopyIconButton text={task.postUrl} label="Copy link" />
                               </div>
                             </td>
                             <td className="px-3 py-2.5 text-slate-200">
-                              {task.tagline ?? <span className="text-slate-600 italic">—</span>}
+                              <div className="flex items-start justify-between gap-1.5">
+                                <span>
+                                  {task.tagline ?? <span className="text-slate-600 italic">—</span>}
+                                </span>
+                                {task.tagline && (
+                                  <CopyIconButton text={task.tagline} label="Copy tagline" />
+                                )}
+                              </div>
                             </td>
                             <td className="px-3 py-2.5 text-slate-200">
-                              {task.caption ?? <span className="text-slate-600 italic">—</span>}
+                              <div className="flex items-start justify-between gap-1.5">
+                                <span>
+                                  {task.caption ?? <span className="text-slate-600 italic">—</span>}
+                                </span>
+                                {task.caption && (
+                                  <CopyIconButton text={task.caption} label="Copy caption" />
+                                )}
+                              </div>
                             </td>
                             <td className="px-3 py-2.5 text-slate-200">
-                              {task.pin ?? <span className="text-slate-600 italic">—</span>}
+                              <div className="flex items-start justify-between gap-1.5">
+                                <span>
+                                  {task.pin ?? <span className="text-slate-600 italic">—</span>}
+                                </span>
+                                {task.pin && (
+                                  <CopyIconButton text={task.pin} label="Copy title (pin)" />
+                                )}
+                              </div>
                             </td>
                             <td className="px-3 py-2.5">
                               <span
