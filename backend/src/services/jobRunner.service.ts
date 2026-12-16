@@ -11,10 +11,31 @@ import { extractKeyframes } from './frame.service.js';
 import { cleanupTaskMediaFiles } from './storage.service.js';
 
 const MAX_ATTEMPTS = 3;
+const MAX_WAKE_TIMER_MS = 2_147_483_647;
 
 let pollTimer: NodeJS.Timeout | null = null;
+let wakeTimer: NodeJS.Timeout | null = null;
 let running = false;
 let activeWorkers = 0;
+let triggerEpoch = 0;
+let wakeupCheckInFlight = false;
+let wakeupCheckQueued = false;
+
+export function computeNextWakeDelayMs(
+  nextRunAfter: Date | null,
+  nowMs = Date.now(),
+): number | null {
+  if (!nextRunAfter) return null;
+  const rawDelay = nextRunAfter.getTime() - nowMs + 50;
+  return Math.min(MAX_WAKE_TIMER_MS, Math.max(250, rawDelay));
+}
+
+function clearWakeTimer(): void {
+  if (wakeTimer) {
+    clearTimeout(wakeTimer);
+    wakeTimer = null;
+  }
+}
 
 type ClaimedJob = {
   id: string;
@@ -240,24 +261,68 @@ async function handleJobFailure(job: ClaimedJob, err: unknown): Promise<void> {
   }
 }
 
-async function runWorkerLoop(): Promise<void> {
+async function runWorkerLoop(): Promise<boolean> {
   while (running) {
     let job: ClaimedJob | null = null;
     try {
       job = await claimNextJob();
     } catch (err) {
       console.error('Failed to claim pipeline job:', err);
-      return;
+      return false;
     }
 
     if (!job) {
-      return;
+      return true;
     }
 
     try {
       await processJob(job);
     } catch (err) {
       await handleJobFailure(job, err);
+    }
+  }
+  return false;
+}
+
+async function scheduleNextPendingWakeup(): Promise<void> {
+  if (!running) return;
+  if (wakeupCheckInFlight) {
+    wakeupCheckQueued = true;
+    return;
+  }
+
+  wakeupCheckInFlight = true;
+  const checkEpoch = triggerEpoch;
+
+  try {
+    const nextPending = await prisma.pipelineJob.findFirst({
+      where: { state: JobState.PENDING },
+      orderBy: { runAfter: 'asc' },
+      select: { runAfter: true },
+    });
+
+    if (!running || checkEpoch !== triggerEpoch) {
+      return;
+    }
+
+    const delayMs = computeNextWakeDelayMs(nextPending?.runAfter ?? null);
+    if (delayMs === null) {
+      return;
+    }
+
+    clearWakeTimer();
+    wakeTimer = setTimeout(() => {
+      wakeTimer = null;
+      pumpWorkers();
+    }, delayMs);
+    wakeTimer.unref?.();
+  } catch (err) {
+    console.error('Failed to check next pending pipeline job:', err);
+  } finally {
+    wakeupCheckInFlight = false;
+    if (wakeupCheckQueued && running) {
+      wakeupCheckQueued = false;
+      void scheduleNextPendingWakeup();
     }
   }
 }
@@ -267,18 +332,27 @@ function pumpWorkers(): void {
 
   while (activeWorkers < env.JOB_CONCURRENCY) {
     activeWorkers += 1;
+    let shouldCheckWakeup = false;
     void runWorkerLoop()
+      .then((drainedCleanly) => {
+        shouldCheckWakeup = drainedCleanly;
+      })
       .catch((err) => {
         console.error('Job worker loop error:', err);
       })
       .finally(() => {
         activeWorkers -= 1;
+        if (running && shouldCheckWakeup && (activeWorkers === 0 || !wakeTimer)) {
+          void scheduleNextPendingWakeup();
+        }
       });
   }
 }
 
 export function triggerJobRunner(): void {
   if (!running) return;
+  triggerEpoch += 1;
+  clearWakeTimer();
   queueMicrotask(pumpWorkers);
 }
 
@@ -288,6 +362,7 @@ export async function startJobRunner(): Promise<void> {
   if (!enabled) return;
 
   running = true;
+  triggerEpoch += 1;
 
   // Recover jobs left in RUNNING if the process restarted mid-execution.
   try {
@@ -303,11 +378,17 @@ export async function startJobRunner(): Promise<void> {
   }
 
   pumpWorkers();
-  pollTimer = setInterval(pumpWorkers, env.JOB_POLL_INTERVAL_MS);
+  if (env.JOB_POLL_INTERVAL_MS > 0) {
+    pollTimer = setInterval(pumpWorkers, env.JOB_POLL_INTERVAL_MS);
+    pollTimer.unref?.();
+  }
 }
 
 export function stopJobRunner(): void {
   running = false;
+  triggerEpoch += 1;
+  wakeupCheckQueued = false;
+  clearWakeTimer();
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;

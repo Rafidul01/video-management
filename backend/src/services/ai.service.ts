@@ -868,29 +868,31 @@ export async function enqueueBatchAiAnalysis(
     return { queuedCount: 0, batchId: batch.id };
   }
 
-  await prisma.$transaction(async (tx) => {
-    const taskIds = eligibleTasks.map((t) => t.id);
+  await prisma.$transaction(
+    async (tx) => {
+      const taskIds = eligibleTasks.map((t) => t.id);
 
-    await tx.pipelineJob.deleteMany({
-      where: {
-        taskId: { in: taskIds },
-        type: JobType.IDENTIFY_MEDIA,
-        state: { in: [JobState.PENDING, JobState.FAILED] },
-      },
-    });
-
-    for (let i = 0; i < eligibleTasks.length; i++) {
-      // Space runAfter by 2s per queued item to stay polite on Gemini free-tier RPM.
-      await tx.pipelineJob.create({
-        data: {
-          taskId: eligibleTasks[i].id,
+      await tx.pipelineJob.deleteMany({
+        where: {
+          taskId: { in: taskIds },
           type: JobType.IDENTIFY_MEDIA,
-          state: JobState.PENDING,
-          runAfter: new Date(Date.now() + i * 2_000),
+          state: { in: [JobState.PENDING, JobState.FAILED] },
         },
       });
-    }
-  });
+
+      const baseTime = Date.now();
+      await tx.pipelineJob.createMany({
+        data: eligibleTasks.map((task, i) => ({
+          taskId: task.id,
+          type: JobType.IDENTIFY_MEDIA,
+          state: JobState.PENDING,
+          // Space runAfter by 2s per queued item to stay polite on Gemini free-tier RPM.
+          runAfter: new Date(baseTime + i * 2_000),
+        })),
+      });
+    },
+    { maxWait: 10_000, timeout: 25_000 },
+  );
 
   return { queuedCount: eligibleTasks.length, batchId: batch.id };
 }

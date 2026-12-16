@@ -95,7 +95,7 @@ sheetsRouter.post('/:code/rebalance', async (req, res) => {
       sheet.dailyQuota,
       earliestOpen ? earliestOpen.batchDate : toUtcDateOnly(),
     );
-  });
+  }, { maxWait: 10_000, timeout: 25_000 });
 
   res.json({ ok: true, sheetCode: code });
 });
@@ -135,29 +135,6 @@ sheetsRouter.post('/:code/batches/:batchId/close', async (req, res) => {
   res.json({ deletedEmpty: false, batch: updated });
 });
 
-sheetsRouter.delete('/:code/batches/:batchId', async (req, res) => {
-  const code = sheetCodeSchema.parse(req.params.code.toUpperCase());
-  const batchId = z.string().min(1).parse(req.params.batchId);
-
-  const result = await deleteDayBatch(code, batchId);
-  res.json(result);
-});
-
-sheetsRouter.post('/:code/batches/:batchId/analyze', async (req, res) => {
-  const code = sheetCodeSchema.parse(req.params.code.toUpperCase());
-  const batchId = z.string().min(1).parse(req.params.batchId);
-  const body = z
-    .object({ force: z.boolean().optional().default(false) })
-    .parse(req.body ?? {});
-
-  const result = await enqueueBatchAiAnalysis(code, batchId, body.force);
-  if (result.queuedCount > 0) {
-    triggerJobRunner();
-  }
-
-  res.status(202).json({ ok: true, ...result });
-});
-
 sheetsRouter.post('/:code/batches/:batchId/unlock', async (req, res) => {
   const code = sheetCodeSchema.parse(req.params.code.toUpperCase());
   const batchId = z.string().min(1).parse(req.params.batchId);
@@ -191,27 +168,4 @@ sheetsRouter.post('/:code/batches/:batchId/unlock', async (req, res) => {
   });
 
   res.json({ deletedEmpty: false, batch: updated });
-});
-
-sheetsRouter.delete('/:code/batches/:batchId', async (req, res) => {
-  const code = sheetCodeSchema.parse(req.params.code.toUpperCase());
-  const batchId = z.string().min(1).parse(req.params.batchId);
-
-  const result = await deleteDayBatch(code, batchId);
-  res.json(result);
-});
-
-sheetsRouter.post('/:code/batches/:batchId/analyze', async (req, res) => {
-  const code = sheetCodeSchema.parse(req.params.code.toUpperCase());
-  const batchId = z.string().min(1).parse(req.params.batchId);
-  const body = z
-    .object({ force: z.boolean().optional().default(false) })
-    .parse(req.body ?? {});
-
-  const result = await enqueueBatchAiAnalysis(code, batchId, body.force);
-  if (result.queuedCount > 0) {
-    triggerJobRunner();
-  }
-
-  res.status(202).json({ ok: true, ...result });
 });

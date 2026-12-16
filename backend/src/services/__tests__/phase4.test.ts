@@ -5,6 +5,7 @@ import {
   computeInspectionTimestamps,
   computeKeyframeTimestamps,
 } from '../frame.service.js';
+import { computeNextWakeDelayMs } from '../jobRunner.service.js';
 import { assertSafeFilename } from '../storage.service.js';
 
 test('computeKeyframeTimestamps selects 3 spread timestamps for normal clips', () => {
@@ -48,4 +49,11 @@ test('buildDownloadFilename formats clean filename from pin or TikTok ID', () =>
     }),
     'slot-1-7700112233.mp4',
   );
+});
+
+test('computeNextWakeDelayMs avoids timers when idle and clamps future delays', () => {
+  const now = 1_700_000_000_000;
+  assert.equal(computeNextWakeDelayMs(null, now), null);
+  assert.equal(computeNextWakeDelayMs(new Date(now - 1000), now), 250);
+  assert.equal(computeNextWakeDelayMs(new Date(now + 2000), now), 2050);
 });

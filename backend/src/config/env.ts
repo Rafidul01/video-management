@@ -18,7 +18,14 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .optional()
     .transform((v) => (v === undefined ? undefined : v === 'true')),
-  JOB_POLL_INTERVAL_MS: z.coerce.number().int().min(250).default(2_000),
+  JOB_POLL_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .refine((v) => v === 0 || v >= 250, {
+      message: 'JOB_POLL_INTERVAL_MS must be 0 (event-driven) or >= 250',
+    })
+    .default(0),
   JOB_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
 });
 

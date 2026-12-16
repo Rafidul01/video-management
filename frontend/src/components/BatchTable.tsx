@@ -187,7 +187,10 @@ export function BatchTable({
     setActionError(null);
     setBusyId(batch.id);
     try {
-      await analyzeDayBatch(sheetCode, batch.id, false);
+      const result = await analyzeDayBatch(sheetCode, batch.id, false);
+      if (result.queuedCount === 0) {
+        setActionError('All clips in this day are already analyzed or finalized.');
+      }
       onMutated();
     } catch (err) {
       setActionError(

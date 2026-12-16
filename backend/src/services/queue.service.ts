@@ -323,7 +323,7 @@ export async function enqueueLinks(params: {
     }
 
     return inserted;
-  });
+  }, { maxWait: 10_000, timeout: 25_000 });
 
   return {
     previewOnly: false,
@@ -380,7 +380,7 @@ export async function deleteAndShiftTask(taskId: string) {
         framePaths: task.framePaths,
       },
     };
-  });
+  }, { maxWait: 10_000, timeout: 25_000 });
 
   await cleanupTaskMediaFiles(mediaToClean);
   return result;
@@ -442,7 +442,7 @@ export async function deleteDayBatch(sheetCode: SheetCode, batchId: string) {
       deletedTasksCount: batch.tasks.length,
       mediaList: batch.tasks,
     };
-  });
+  }, { maxWait: 10_000, timeout: 25_000 });
 
   await Promise.all(mediaList.map((media) => cleanupTaskMediaFiles(media)));
   return result;

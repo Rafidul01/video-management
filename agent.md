@@ -1,6 +1,6 @@
-# Video Manage — Project Context & Implementation Plan (`agent.md`)
+# ClipsManager — Project Context & Implementation Plan (`agent.md`)
 
-> **Purpose of this file:** Persistent architectural blueprint, domain rules, and step-by-step build plan for the **Video Manage** web application. Future sessions should read this file first before scaffolding or modifying code.
+> **Purpose of this file:** Persistent architectural blueprint, domain rules, and step-by-step build plan for the **ClipsManager** web application (formerly Video Manage). Future sessions should read this file first before scaffolding or modifying code.
 
 ---
 
@@ -13,9 +13,9 @@
 - **ORM:** Prisma (`backend/prisma/schema.prisma`)
 - **Database:** PostgreSQL (`docker-compose.yml` or local Homebrew PostgreSQL)
 - **Media / Pipeline Tools (Backend):**
-  - Video downloading: Pluggable downloader (`yt-dlp` primary + `tikdownloader.io` adapter/manual upload fallback)
-  - Screenshot extraction: `ffmpeg` (extract keyframes from downloaded MP4s + allow manual frame capture from UI)
-  - AI Vision & Copy Generation: Multimodal LLM (e.g., Gemini API) for identifying Movie/TV Series from video frames and generating `taglines`, `Caption`, and `pin`
+  - Video downloading: `yt-dlp` primary + TikWM (`hd=1`) API fallback + manual MP4 upload fallback; direct-to-device downloads stream via `os.tmpdir()` and clean up immediately without retaining videos on backend disk
+  - Screenshot & audio prep: `ffmpeg` / `ffprobe` (captures TikTok cover + opening frame + 5 spread screenshots + compact mono MP3 audio in `os.tmpdir()` for AI inspection, plus custom timestamp frame capture)
+  - AI Vision & Copy Generation: Google Gemini API (`gemini-3.5-flash-lite` primary + `gemini-3.1-flash-lite` fallback) using a 2-step screenshot-first flow (Step 1: identify Movie/TV Series & scene; Step 2: generate 5 Master Prompt captions and select `Caption` + `tagline` from them)
 
 ---
 
@@ -42,12 +42,13 @@ There are **3 independent boards/sheets** with fixed daily delivery targets:
 5. **Status** — Workflow state (color-coded dropdown)
 
 ### 2.3 End-to-End Video Processing Workflow
-1. **Link Ingestion:** Admin adds a single TikTok URL or bulk-pastes multiple URLs (newline-separated) into a chosen sheet (`B1`, `B2`, or `B3`).
-2. **Auto-Allocation:** Links fill Today's available quota slots first; any overflow spills sequentially into Tomorrow, Day+2, etc.
-3. **Download & Frame Capture:** Background worker downloads the TikTok video, stores it (local disk or object storage), and extracts candidate screenshots using `ffmpeg`.
-4. **AI Identification (Step 1):** Vision AI inspects extracted screenshot(s) (and optional TikTok metadata) to propose the Movie / TV Series + release year (`pin` candidate) with a confidence score.
-5. **Confirmation & Copy Generation (Step 2):** Admin confirms or edits the identified Movie/TV Series (`pin`). Upon confirmation (or optional auto-confirm for high confidence), AI generates `taglines` and `Caption`.
-6. **Review & Delivery:** Admin reviews, adjusts if needed, approves, and schedules/exports the daily batch.
+1. **Link Ingestion:** Admin adds a single TikTok URL or bulk-pastes multiple URLs (newline-separated) into a chosen sheet (`B1`, `B2`, or `B3`). Pasting links leaves them in `PENDING` without auto-downloading to backend storage.
+2. **Auto-Allocation & Empty Day Cleanup:** Links fill Today's available quota slots first; any overflow spills sequentially into Tomorrow, Day+2, etc. Day batches with zero links are automatically deleted (no empty day sheets).
+3. **Direct-to-Device Video Download:** Clicking **Download** (or **Download All** sequentially 1 → 2 → 3...) streams the watermark-free HD MP4 directly to the user's device via `os.tmpdir()` cleanup and moves `PENDING` / `DOWNLOADING` tasks to `DOWNLOADED`.
+4. **Two-Step Screenshot-First AI Analysis (`Analyze` / `Analyze All`):**
+   - **Step 1 (Identify):** Temporarily extracts cover + opening frame + 5 spread screenshots + compact audio, then runs Gemini to read on-screen titles/episode cards, detect dialogue, and propose `pin` (`Title (Years)`) + factual `detectedScene`. If unclear, sets `NEED_ADJUSTMENT` with a `clarificationQuestion`.
+   - **Step 2 (Copy & Tagline Selection):** Generates 5 distinct Reels captions (proper capitalization, zero punctuation/contractions like `he is` / `do not`), picking the `🔥 BEST` caption as `Caption` and the clearest scene-descriptive caption (`isTagline`) as `taglines` (no separate tagline generation).
+5. **Review, Close & Completed History:** Admin reviews/swaps any of the 5 generated options in `TaskReviewDrawer`, copies fields via `CopyIconButton`, or closes a completed day—moving it out of the active board to `/history` (ordered newest-closed first).
 
 ### 2.4 Task Statuses
 Every link/task starts in `PENDING` and has one of the following statuses (admin can manually override at any time):
@@ -110,41 +111,55 @@ Model each sheet with:
 ```text
 video-manage/
 ├── agent.md                      # This file (context & roadmap)
-├── docker-compose.yml            # PostgreSQL service
+├── README.md                     # Feature overview, API, local & cloud setup
+├── docker-compose.yml            # Local PostgreSQL service
+├── render.yaml                   # Render Docker blueprint for backend
 ├── .gitignore
 ├── frontend/                     # Separate Next.js project (App Router, TypeScript, Tailwind)
 │   ├── src/
 │   │   ├── app/
-│   │   │   ├── page.tsx                  # Dashboard / redirect to B1
+│   │   │   ├── page.tsx                  # Operations Dashboard (/)
+│   │   │   ├── history/page.tsx          # Completed History (/history)
 │   │   │   └── sheets/[code]/page.tsx    # B1 / B2 / B3 sheet workspace
 │   │   ├── components/
-│   │   │   ├── SheetTabs.tsx
-│   │   │   ├── BatchTable.tsx            # Day-grouped spreadsheet UI
+│   │   │   ├── AppShell.tsx
+│   │   │   ├── DashboardClient.tsx
+│   │   │   ├── SheetWorkspaceClient.tsx
+│   │   │   ├── BatchTable.tsx            # Day-grouped table, Analyze All, Download All, Delete Day
+│   │   │   ├── CompletedHistoryClient.tsx# Closed day sheets ordered by closedAt DESC
 │   │   │   ├── BulkPasteModal.tsx        # Single/Bulk URL paste + validation preview
-│   │   │   ├── TaskReviewDrawer.tsx      # Video player, frames, AI confirm & edit
+│   │   │   ├── TaskReviewDrawer.tsx      # 5 AI caption options (Use as Tagline / Caption), pin & hints
+│   │   │   ├── MediaPreviewModal.tsx     # Video player, frame capture, manual MP4 upload
+│   │   │   ├── ConfirmModal.tsx          # Delete / Delete Day confirmation modal
+│   │   │   ├── CopyIconButton.tsx        # One-click copy icon for links, tagline, caption, pin
 │   │   │   └── StatusBadgeDropdown.tsx
-│   │   └── lib/api.ts
+│   │   └── lib/api.ts                    # REST client & sequential Download All runner
 │   └── package.json
 └── backend/                      # Separate Express + Prisma project ("type": "module")
+    ├── Dockerfile                # Node 22 + ffmpeg + yt-dlp + Prisma production image
     ├── prisma/
     │   ├── schema.prisma
     │   └── seed.ts                       # Seeds B1 (20), B2 (20), B3 (10)
     ├── src/
-    │   ├── index.ts                      # Express app bootstrap
+    │   ├── index.ts                      # Express app bootstrap + job runner
     │   ├── config/env.ts
     │   ├── db/prisma.ts
     │   ├── routes/
     │   │   ├── health.routes.ts
     │   │   ├── sheets.routes.ts
     │   │   ├── tasks.routes.ts
+    │   │   ├── media.routes.ts
     │   │   └── pipeline.routes.ts
     │   ├── services/
-    │   │   ├── queue.service.ts          # Bulk add, delete + cascade shift, rebalance
+    │   │   ├── queue.service.ts          # Bulk add, delete + cascade shift, delete day, history
+    │   │   ├── queue.math.ts
     │   │   ├── url.service.ts            # TikTok URL normalization & dedupe
-    │   │   ├── downloader.service.ts     # yt-dlp / tikdownloader adapter
-    │   │   ├── frame.service.ts          # ffmpeg frame extraction
-    │   │   ├── ai.service.ts             # Vision identification + copy generation
-    │   │   └── jobRunner.service.ts      # Background DB job worker (SKIP LOCKED / pg-boss)
+    │   │   ├── downloader.service.ts     # yt-dlp + TikWM hd=1 fallback + temp stream + metadata
+    │   │   ├── frame.service.ts          # ffmpeg screenshots & AI inspection media prep
+    │   │   ├── ai.service.ts             # 2-step Gemini Vision/Audio identification + Master Prompt
+    │   │   ├── storage.service.ts        # Safe media path resolution & cleanup
+    │   │   ├── jobRunner.service.ts      # Event-driven DB job worker (FOR UPDATE SKIP LOCKED, zero idle polling)
+    │   │   └── __tests__/                # queue.test.ts, phase4.test.ts, phase5.test.ts
     │   └── middleware/error.ts
     ├── storage/                          # Local dev media storage (gitignored)
     │   ├── videos/
@@ -165,6 +180,7 @@ enum SheetCode {
 }
 
 enum TaskStatus {
+  PENDING
   DOWNLOADING
   DOWNLOADED
   READY_FOR_REVIEW
@@ -205,12 +221,14 @@ model DailyBatch {
   sheet     Sheet       @relation(fields: [sheetId], references: [id], onDelete: Cascade)
   batchDate DateTime    @db.Date
   isClosed  Boolean     @default(false)
+  closedAt  DateTime?
   tasks     VideoTask[]
   createdAt DateTime    @default(now())
   updatedAt DateTime    @updatedAt
 
   @@unique([sheetId, batchDate])
   @@index([sheetId, batchDate])
+  @@index([isClosed, closedAt])
 }
 
 model VideoTask {
@@ -222,7 +240,7 @@ model VideoTask {
   slotIndex           Int        // 1..dailyQuota
   postUrl             String
   normalizedUrl       String
-  status              TaskStatus @default(DOWNLOADING)
+  status              TaskStatus @default(PENDING)
 
   // Downloaded media & screenshots
   videoPath           String?
@@ -272,21 +290,30 @@ model PipelineJob {
 
 ## 6. REST API Endpoints (Express)
 
-- **Sheets & Batches**
-  - `GET /api/sheets` — List `B1`, `B2`, `B3` with today's quota stats & status counts.
-  - `GET /api/sheets/:code/batches?from=YYYY-MM-DD&days=7` — Fetch day-grouped batches + tasks + empty slot placeholders.
-  - `POST /api/sheets/:code/batches/:batchId/close` — Lock/close a completed day.
-  - `POST /api/sheets/:code/batches/:batchId/unlock` — Unlock/reopen a closed day.
+- **Health & Pipeline**
+  - `GET /api/health` — Backend + PostgreSQL health check.
+  - `GET /api/pipeline/status` — `PipelineJob` counts, `yt-dlp` & `ffmpeg` availability, recent failed jobs.
+- **Sheets, Batches & History**
+  - `GET /api/sheets` — List `B1`, `B2`, `B3` with task/batch counts.
+  - `GET /api/sheets/dashboard` — Dashboard overview KPIs, board summaries, attention queue.
+  - `GET /api/sheets/history?sheet=ALL|B1|B2|B3` — List closed non-empty day batches ordered by `closedAt DESC`.
+  - `GET /api/sheets/:code/batches?days=14` — Fetch open non-empty day batches + active AI job IDs.
+  - `POST /api/sheets/:code/batches/:batchId/close` — Lock/close a completed day (`closedAt`, removes empty batch if 0 links).
+  - `POST /api/sheets/:code/batches/:batchId/unlock` — Unlock/reopen a closed day back to active sheet.
+  - `POST /api/sheets/:code/batches/:batchId/analyze` — Queue **Analyze All** AI jobs (`IDENTIFY_MEDIA`) for an open day batch.
+  - `DELETE /api/sheets/:code/batches/:batchId` — Delete an entire open day batch and all its tasks at once.
 - **Tasks & Queue Operations**
   - `POST /api/sheets/:code/tasks` — Add 1 or bulk-paste N TikTok URLs; returns allocated day/slot mapping + duplicate/invalid report.
-  - `PATCH /api/tasks/:id` — Update `status`, `tagline`, `caption`, `pin`, `selectedFramePath`, `notes`.
-  - `DELETE /api/tasks/:id` — Delete faulty link and trigger `rebalanceSheetQueue` (cascading shift across days).
+  - `PATCH /api/tasks/:id` — Update `status`, `tagline`, `caption`, `pin`, `selectedFramePath`, `notes`, `isTitleConfirmed`.
+  - `DELETE /api/tasks/:id` — Delete faulty link and trigger `rebalanceSheetQueue` (cascading shift + empty day cleanup).
   - `POST /api/sheets/:code/rebalance` — Manual safety trigger to compact/rebalance active queue.
 - **Media & AI Pipeline**
-  - `POST /api/tasks/:id/download` — Retry video download + frame extraction.
-  - `POST /api/tasks/:id/capture-frame` — Extract frame at a specific timestamp (seconds) from downloaded video.
-  - `POST /api/tasks/:id/identify` — Run Vision AI on selected frame(s) to identify Movie/TV Series.
-  - `POST /api/tasks/:id/confirm-generate` — Confirm `pin` (title + year) and generate `tagline` + `caption`.
+  - `GET /api/tasks/:id/download-file` — Stream watermark-free HD MP4 directly to user's device (temp cleanup, transitions `PENDING`/`DOWNLOADING` → `DOWNLOADED`).
+  - `POST /api/tasks/:id/download` — Queue backend video download + frame extraction job.
+  - `POST /api/tasks/:id/upload-video` — Manual MP4/MOV/WebM upload fallback.
+  - `POST /api/tasks/:id/capture-frame` — Extract frame at a specific timestamp (seconds) from stored video.
+  - `POST /api/tasks/:id/analyze` — Run 2-step screenshot-first AI identification + caption/tagline generation.
+  - `POST /api/tasks/:id/confirm-generate` — Confirm/edit `pin` (+ optional scene/dialogue hints) and regenerate 5 caption options.
   - `GET /api/media/videos/:filename` & `GET /api/media/frames/:filename` — Serve stored clips & screenshots.
 
 ---
@@ -338,9 +365,11 @@ model PipelineJob {
 
 ---
 
-## 8. Open Decisions / Questions to Confirm Before Coding
-1. **Video Downloading Method:** Confirm whether `yt-dlp` + `ffmpeg` installed on the server/container is acceptable as the primary download engine (with `tikdownloader.io` / manual upload as fallback), since `tikdownloader.io` has no official public API and uses anti-bot protections.
-2. **AI Provider:** Confirm which AI API will be used for screenshot identification & copy generation (e.g., **Gemini API** via `GEMINI_API_KEY`, or OpenAI).
-3. **Media Storage:** Local filesystem (`./storage`) for initial development vs. S3/Cloudflare R2 for production.
-4. **Authentication:** Single admin workspace (no login for MVP) vs. multi-user roles (Admin vs Reviewer/Editor).
-5. **Duplicate Policy:** Should pasting a TikTok URL that already exists in the same sheet (or across `B1`/`B2`/`B3`) be blocked, warned, or allowed?
+## 8. Resolved Decisions & Production Deployment
+1. **Video Downloading:** `yt-dlp` primary + TikWM (`hd=1`) fallback + manual MP4 upload; device downloads stream via `os.tmpdir()` with immediate temp cleanup.
+2. **AI Provider:** Google Gemini API (`GEMINI_API_KEY`, defaulting to `gemini-3.5-flash-lite` with `gemini-3.1-flash-lite` fallback) using 2-step screenshot-first identification + Master Prompt copy generation (with sentence capitalization, expanded contractions, zero punctuation, and tagline chosen from the 5 captions).
+3. **Database & Hosting Efficiency:** Neon PostgreSQL (`us-east-2`, auto-suspends when idle) synced via `npx prisma db push` + `prisma:seed`; Railway backend uses App Sleeping + event-driven `jobRunner` (`JOB_POLL_INTERVAL_MS=0`, 0 idle DB queries).
+4. **Live Deployments (Deployed 2026-12-15):**
+   - **Frontend (Vercel):** https://clipsmanager.vercel.app (project `rafiduls-projects/clipsmanager`, `NEXT_PUBLIC_API_URL` pointing to Railway)
+   - **Backend (Railway):** https://clipsmanager-backend-production.up.railway.app (project `clipsmanager`, service `clipsmanager-backend` from `Rafidul01/video-management@main`, `backend/Dockerfile`)
+   - **GitHub Repo:** https://github.com/Rafidul01/video-management
