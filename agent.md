@@ -45,7 +45,8 @@ There are **3 independent boards/sheets** with fixed daily delivery targets:
 1. **Link Ingestion:** Admin adds a single TikTok URL or bulk-pastes multiple URLs (newline-separated) into a chosen sheet (`B1`, `B2`, or `B3`). Pasting links leaves them in `PENDING` without auto-downloading to backend storage.
 2. **Auto-Allocation & Empty Day Cleanup:** Links fill Today's available quota slots first; any overflow spills sequentially into Tomorrow, Day+2, etc. Day batches with zero links are automatically deleted (no empty day sheets).
 3. **Direct-to-Device Video Download:** Clicking **Download** (or **Download All** sequentially 1 → 2 → 3...) streams the watermark-free HD MP4 directly to the user's device via `os.tmpdir()` cleanup and moves `PENDING` / `DOWNLOADING` tasks to `DOWNLOADED`.
-4. **Two-Step Screenshot-First AI Analysis (`Analyze` / `Analyze All`):**
+4. **Two-Step Screenshot-First AI Analysis (`Analyze` / sequential `Analyze All`):**
+   Runs sequentially 1 → 2 → 3... with a **Stop Analyze** control (just like **Download All**), updating each row on completion without creating background polling loops:
    - **Step 1 (Identify):** Temporarily extracts cover + opening frame + 5 spread screenshots + compact audio, then runs Gemini to read on-screen titles/episode cards, detect dialogue, and propose `pin` (`Title (Years)`) + factual `detectedScene`. If unclear, sets `NEED_ADJUSTMENT` with a `clarificationQuestion`.
    - **Step 2 (Copy & Tagline Selection):** Generates 5 distinct Reels captions (proper capitalization, zero punctuation/contractions like `he is` / `do not`), picking the `🔥 BEST` caption as `Caption` and the clearest scene-descriptive caption (`isTagline`) as `taglines` (no separate tagline generation).
 5. **Review, Close & Completed History:** Admin reviews/swaps any of the 5 generated options in `TaskReviewDrawer`, copies fields via `CopyIconButton`, or closes a completed day—moving it out of the active board to `/history` (ordered newest-closed first).
@@ -133,7 +134,7 @@ video-manage/
 │   │   │   ├── ConfirmModal.tsx          # Delete / Delete Day confirmation modal
 │   │   │   ├── CopyIconButton.tsx        # One-click copy icon for links, tagline, caption, pin
 │   │   │   └── StatusBadgeDropdown.tsx
-│   │   └── lib/api.ts                    # REST client & sequential Download All runner
+│   │   └── lib/api.ts                    # REST client & sequential Download All / Analyze All runners
 │   └── package.json
 └── backend/                      # Separate Express + Prisma project ("type": "module")
     ├── Dockerfile                # Node 22 + ffmpeg + yt-dlp + Prisma production image

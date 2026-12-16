@@ -2,8 +2,8 @@
 
 import { useRef, useState } from 'react';
 import {
-  analyzeDayBatch,
   analyzeTask,
+  analyzeTasksSequentially,
   closeBatch,
   deleteDayBatch,
   deleteTaskAndShift,
@@ -58,7 +58,13 @@ export function BatchTable({
     current: number;
     total: number;
   } | null>(null);
+  const [analyzeAllState, setAnalyzeAllState] = useState<{
+    batchId: string;
+    current: number;
+    total: number;
+  } | null>(null);
   const downloadAbortRef = useRef<AbortController | null>(null);
+  const analyzeAbortRef = useRef<AbortController | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [previewTask, setPreviewTask] = useState<VideoTask | null>(null);
@@ -184,21 +190,57 @@ export function BatchTable({
   }
 
   async function handleAnalyzeAll(batch: DailyBatchWithSlots) {
-    setActionError(null);
-    setBusyId(batch.id);
-    try {
-      const result = await analyzeDayBatch(sheetCode, batch.id, false);
-      if (result.queuedCount === 0) {
-        setActionError('All clips in this day are already analyzed or finalized.');
-      }
-      onMutated();
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : 'Failed to queue Analyze All',
-      );
-    } finally {
-      setBusyId(null);
+    const tasksToAnalyze = batch.slots.filter(
+      (t): t is VideoTask =>
+        t !== null &&
+        t.status !== 'READY_FOR_REVIEW' &&
+        t.status !== 'APPROVED' &&
+        t.status !== 'SCHEDULED' &&
+        t.status !== 'REJECTED',
+    );
+    if (tasksToAnalyze.length === 0) {
+      setActionError('All clips in this day are already analyzed or finalized.');
+      return;
     }
+
+    analyzeAbortRef.current?.abort();
+    const controller = new AbortController();
+    analyzeAbortRef.current = controller;
+    setActionError(null);
+
+    const errors: string[] = [];
+    await analyzeTasksSequentially({
+      tasks: tasksToAnalyze,
+      signal: controller.signal,
+      onTaskStart: (task, idx, total) => {
+        setAnalyzingId(task.id);
+        setAnalyzeAllState({
+          batchId: batch.id,
+          current: idx + 1,
+          total,
+        });
+      },
+      onTaskSuccess: () => {
+        onMutated();
+      },
+      onTaskError: (task, message) => {
+        errors.push(`Slot #${task.slotIndex}: ${message}`);
+      },
+    });
+
+    if (analyzeAbortRef.current === controller) {
+      analyzeAbortRef.current = null;
+    }
+    setAnalyzingId(null);
+    setAnalyzeAllState(null);
+
+    if (errors.length > 0) {
+      setActionError(`Some analyses failed (${errors.join('; ')})`);
+    }
+  }
+
+  function handleStopAnalyzeAll() {
+    analyzeAbortRef.current?.abort();
   }
 
   function requestDeleteTask(task: VideoTask) {
@@ -364,11 +406,28 @@ export function BatchTable({
                     const batchHasQueuedAi = batch.slots.some(
                       (slotTask) => slotTask !== null && analyzingTaskIds.includes(slotTask.id),
                     );
+                    if (analyzeAllState?.batchId === batch.id) {
+                      return (
+                        <button
+                          type="button"
+                          onClick={handleStopAnalyzeAll}
+                          className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/25"
+                        >
+                          Stop Analyze ({analyzeAllState.current}/{analyzeAllState.total})
+                        </button>
+                      );
+                    }
                     return (
                       <button
                         type="button"
-                        disabled={busyId === batch.id || batchHasQueuedAi}
+                        disabled={
+                          busyId === batch.id ||
+                          analyzeAllState !== null ||
+                          analyzingId !== null ||
+                          batchHasQueuedAi
+                        }
                         onClick={() => handleAnalyzeAll(batch)}
+                        title="Analyze all pending clips in this day one by one (1, then 2, ...)"
                         className="rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-300 hover:bg-indigo-500/25 disabled:opacity-50"
                       >
                         {batchHasQueuedAi ? 'Analyzing Day...' : 'Analyze All'}

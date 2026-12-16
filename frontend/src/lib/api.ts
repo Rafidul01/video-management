@@ -330,24 +330,24 @@ export async function downloadTaskVideoToDevice(
   setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
-export async function downloadTasksSequentially(params: {
-  tasks: Array<Pick<VideoTask, 'id' | 'slotIndex'>>;
+type SequentialTaskHandlers<T extends Pick<VideoTask, 'id' | 'slotIndex'>> = {
+  tasks: T[];
   signal?: AbortSignal;
-  onTaskStart?: (
-    task: Pick<VideoTask, 'id' | 'slotIndex'>,
-    index: number,
-    total: number,
-  ) => void;
-  onTaskSuccess?: (
-    task: Pick<VideoTask, 'id' | 'slotIndex'>,
-    index: number,
-    total: number,
-  ) => void | Promise<void>;
-  onTaskError?: (task: Pick<VideoTask, 'id' | 'slotIndex'>, error: string) => void;
-}): Promise<{ completed: number; failed: number; cancelled: boolean }> {
+  delayBetweenMs?: number;
+  onTaskStart?: (task: T, index: number, total: number) => void;
+  onTaskSuccess?: (task: T, index: number, total: number) => void | Promise<void>;
+  onTaskError?: (task: T, error: string) => void;
+};
+
+async function runTasksSequentially<T extends Pick<VideoTask, 'id' | 'slotIndex'>>(
+  params: SequentialTaskHandlers<T>,
+  runner: (task: T, signal?: AbortSignal) => Promise<void>,
+  fallbackError: string,
+): Promise<{ completed: number; failed: number; cancelled: boolean }> {
   const ordered = [...params.tasks].sort((a, b) => a.slotIndex - b.slotIndex);
   let completed = 0;
   let failed = 0;
+  const pauseMs = params.delayBetweenMs ?? 450;
 
   for (let i = 0; i < ordered.length; i++) {
     if (params.signal?.aborted) {
@@ -358,7 +358,7 @@ export async function downloadTasksSequentially(params: {
     params.onTaskStart?.(task, i, ordered.length);
 
     try {
-      await downloadTaskVideoToDevice(task, params.signal);
+      await runner(task, params.signal);
       completed += 1;
       await params.onTaskSuccess?.(task, i, ordered.length);
     } catch (err) {
@@ -371,16 +371,34 @@ export async function downloadTasksSequentially(params: {
       failed += 1;
       params.onTaskError?.(
         task,
-        err instanceof Error ? err.message : 'Download failed',
+        err instanceof Error ? err.message : fallbackError,
       );
     }
 
-    if (i < ordered.length - 1 && !params.signal?.aborted) {
-      await new Promise((resolve) => setTimeout(resolve, 450));
+    if (i < ordered.length - 1 && pauseMs > 0 && !params.signal?.aborted) {
+      await new Promise((resolve) => setTimeout(resolve, pauseMs));
     }
   }
 
   return { completed, failed, cancelled: false };
+}
+
+export function downloadTasksSequentially(
+  params: SequentialTaskHandlers<Pick<VideoTask, 'id' | 'slotIndex'>>,
+): Promise<{ completed: number; failed: number; cancelled: boolean }> {
+  return runTasksSequentially(params, downloadTaskVideoToDevice, 'Download failed');
+}
+
+export function analyzeTasksSequentially(
+  params: SequentialTaskHandlers<Pick<VideoTask, 'id' | 'slotIndex'>>,
+): Promise<{ completed: number; failed: number; cancelled: boolean }> {
+  return runTasksSequentially(
+    { delayBetweenMs: 1200, ...params },
+    async (task, signal) => {
+      await analyzeTask(task.id, undefined, signal);
+    },
+    'AI analysis failed',
+  );
 }
 
 export function captureTaskFrame(
@@ -474,10 +492,12 @@ export function analyzeTask(
     dialogueHint?: string;
     regenerate?: boolean;
   },
+  signal?: AbortSignal,
 ): Promise<{ task: VideoTask; analysis: AiAnalysisData }> {
   return apiRequest(`/api/tasks/${taskId}/analyze`, {
     method: 'POST',
     body: JSON.stringify(payload ?? {}),
+    signal,
   });
 }
 
